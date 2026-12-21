@@ -1,13 +1,28 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createMcpServer, startHttpServer } from "../src/server.js";
 
 describe("bootstrap server", () => {
   let http: Awaited<ReturnType<typeof startHttpServer>> | undefined;
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "server-test-"));
+    const clients = join(tmp, "clients.json");
+    writeFileSync(clients, JSON.stringify([{ token: "test-token", client: "test", tier: "read" }]));
+    process.env.MCP_CLIENTS_FILE = clients;
+    process.env.AUDIT_LOG_PATH = join(tmp, "audit.jsonl");
+  });
 
   afterEach(async () => {
+    delete process.env.MCP_CLIENTS_FILE;
+    delete process.env.AUDIT_LOG_PATH;
+    rmSync(tmp, { recursive: true, force: true });
     if (!http) return;
     await new Promise((resolve) => http?.close(resolve));
     http = undefined;
