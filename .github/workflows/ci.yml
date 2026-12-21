@@ -14,11 +14,20 @@ jobs:
       - name: Checkout
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          REF: ${{ github.head_ref || github.ref_name }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF: ${{ github.base_ref || github.ref_name }}
         run: |
           set -eu
-          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
             clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+          # A PR must test the PR head, not a same-named branch in the base repo.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+              fetch --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            git checkout --detach FETCH_HEAD
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: 22

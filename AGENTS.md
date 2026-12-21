@@ -92,8 +92,10 @@ One focused module per concern; register tools in `src/server.ts` through the sh
 tier registry added by #13. Not a rewrite.
 
 - Every tool declares a strict zod input schema next to its tier.
-- `read` tools never mutate Node-RED; `stage` tools only touch TTL'd drafts; `deploy`
-  and `admin` tools go through the tier gate and audit log.
+- `read` tools never mutate Node-RED, except `watch`, which transiently enables debug
+  nodes and must restore state; `stage` tools touch TTL'd drafts plus `trigger_inject`,
+  which fires an editor endpoint but never deploys; `deploy` and `admin` tools go through
+  the tier gate and audit log.
 - Every Node-RED call goes through the single Admin API v2 client in
   `src/nodered/client.ts`, which hard-codes `Node-RED-API-Version: v2`, asserts `rev`
   on `GET /flows`, and maps HTTP failures onto the 14 error codes.

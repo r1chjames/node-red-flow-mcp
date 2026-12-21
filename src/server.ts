@@ -39,6 +39,8 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
     return;
   }
 
+  const MAX_BODY_BYTES = 1024 * 1024;
+
   const server = createMcpServer();
   // Stateless transport, one per request (same shape as chit's /mcp):
   // sessionIdGenerator undefined means no session id is handed out.
@@ -52,7 +54,17 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   let body: unknown;
   try {
     const chunks: Buffer[] = [];
-    for await (const chunk of req) chunks.push(chunk as Buffer);
+    let size = 0;
+    for await (const chunk of req) {
+      const buf = chunk as Buffer;
+      size += buf.length;
+      if (size > MAX_BODY_BYTES) {
+        res.writeHead(413, { "content-type": "text/plain", connection: "close" }).end("payload too large");
+        req.destroy();
+        return;
+      }
+      chunks.push(buf);
+    }
     body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
   } catch {
     res.writeHead(400).end("invalid json");
@@ -70,7 +82,8 @@ export function startHttpServer(port = Number(process.env.PORT ?? 3000)): Promis
     });
   });
 
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    http.on("error", (err) => reject(err));
     http.listen(port, () => {
       const address = http.address();
       const bound = typeof address === "object" && address ? address.port : port;
