@@ -9,11 +9,16 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      # Check out the branch/commit directly instead of the synthesized pull/N/merge
-      # ref, which is not always fetchable via the Actions token.
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.head_ref || github.ref }}
+      # Plain git clone instead of actions/checkout: this repo uses the sha256 object
+      # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.head_ref || github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
       - uses: actions/setup-node@v4
         with:
           node-version: 22
