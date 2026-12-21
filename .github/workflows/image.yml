@@ -1,0 +1,93 @@
+name: Image
+
+# main publishes ghcr.io/r1chjames/node-red-flow-mcp:sha-<short>; a v* tag also
+# publishes :vX.Y.Z. Deploy by the digest in the job summary, not a tag.
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    steps:
+      # Plain git clone instead of actions/checkout: this repo uses the sha256 object
+      # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Workflow YAML is formatted
+        run: npx -y prettier@3.6.2 --check "**/*.{yaml,yml}"
+
+      # Each architecture is built and loaded before anything is pushed, so a wrong
+      # architecture fails here rather than in the cluster.
+      - name: Build and smoke-test each architecture
+        run: |
+          set -eu
+          for platform in ${PLATFORMS//,/ }; do
+            tag="node-red-flow-mcp:smoke-${platform#linux/}"
+            docker buildx build --platform "$platform" --load -t "$tag" \
+              --cache-from type=gha --cache-to type=gha,mode=max .
+            docker run --rm --platform "$platform" "$tag" node --version
+          done
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=sha-
+            type=semver,pattern=v{{version}}
+
+      - name: Build multi-arch and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          provenance: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+
+      - name: Summary
+        run: |
+          {
+            echo "### Published"
+            echo
+            echo "Pin this by digest:"
+            echo
+            echo '```'
+            echo "${IMAGE}@${{ steps.push.outputs.digest }}"
+            echo '```'
+            echo
+            echo "Tags:"
+            echo '```'
+            echo "${{ steps.meta.outputs.tags }}"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

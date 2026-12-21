@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      # Plain git clone instead of actions/checkout: this repo uses the sha256 object
+      # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF: ${{ github.base_ref || github.ref_name }}
+        run: |
+          set -eu
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+          # A PR must test the PR head, not a same-named branch in the base repo.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+              fetch --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            git checkout --detach FETCH_HEAD
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      # Unit tests only: no Docker, no Node-RED container. The real-container suite
+      # lives in integration.yml (#14).
+      - run: npm test
