@@ -83,8 +83,7 @@ function registerTieredTool(
   const permissiveSchema = z.object({}).passthrough();
   const run = async (rawArgs: unknown): Promise<CallToolResult> => {
     const args = (rawArgs ?? {}) as Record<string, unknown>;
-    // Hashed before the handler runs so a handler mutating its args cannot change the audit hash.
-    const argsHash = hashArgs(args);
+    let argsHash: string | undefined;
     let outcome = "error";
     let result: CallToolResult | undefined;
     let thrown: unknown;
@@ -92,6 +91,12 @@ function registerTieredTool(
 
     try {
       context.registry.require(definition.name, context.identity.tier);
+      // Hashed before the handler runs so a handler mutating its args cannot change the audit hash.
+      try {
+        argsHash = hashArgs(args);
+      } catch {
+        argsHash = hashArgs("[unhashable]");
+      }
       if (validate) {
         const parsed = validate.safeParse(args);
         if (!parsed.success) {
@@ -230,17 +235,22 @@ async function handle(
   try {
     const chunks: Buffer[] = [];
     let size = 0;
+    let oversized = false;
     for await (const chunk of req) {
       const buf = chunk as Buffer;
       size += buf.length;
+      // Drain the rest of an oversized body instead of leaving the loop, which would
+      // destroy the socket and can RST before the 413 flushes.
+      if (oversized) continue;
       if (size > MAX_BODY_BYTES) {
+        oversized = true;
+        chunks.length = 0;
         res.writeHead(413, { "content-type": "text/plain", connection: "close" }).end("payload too large");
-        // Drain instead of req.destroy(): destroying here can RST the socket before the 413 flushes.
-        req.resume();
-        return;
+        continue;
       }
       chunks.push(buf);
     }
+    if (oversized) return;
     body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
   } catch {
     res.writeHead(400).end("invalid json");

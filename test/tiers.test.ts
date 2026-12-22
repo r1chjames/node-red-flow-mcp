@@ -291,9 +291,8 @@ describe("tiers", () => {
       registerTools: (registrar) => {
         registrar.registerTool({
           name: "fake_mutator",
-          description: "mutates its args",
+          description: "mutates its raw args",
           tier: "stage",
-          inputSchema: { flow_id: z.string() },
           handler: (args) => {
             args.flow_id = "mutated";
             return { content: [{ type: "text", text: "ok" }] };

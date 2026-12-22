@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  chmodSync,
   closeSync,
   constants,
   existsSync,
@@ -99,10 +98,10 @@ export class AuditLog {
     const line = `${JSON.stringify(record)}\n`;
     const bytes = Buffer.byteLength(line);
 
-    mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
-    // Mode only applies on creation, and chmod'ing "." would change the cwd's own perms.
+    // Only set the directory mode when we create it: an existing parent may be shared
+    // (e.g. /tmp) or not ours to chmod, and an EPERM there would silence every audit write.
     const dir = dirname(this.path);
-    if (dir !== ".") chmodSync(dir, 0o700);
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
     const size = auditFileSize(this.path);
     if (size > 0 && size + bytes > this.maxBytes) {
       this.rotate();

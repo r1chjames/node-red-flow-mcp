@@ -181,7 +181,7 @@ describe("AuditLog", () => {
     expect(readFileSync(victim, "utf8")).toBe("untouched");
   });
 
-  it("tightens a pre-existing 0644 audit file and a 0755 directory to 0600 and 0700", () => {
+  it("tightens a pre-existing 0644 audit file to 0600 but leaves an existing parent directory alone", () => {
     dir = mkdtempSync(join(tmpdir(), "audit-test-"));
     const logs = join(dir, "logs");
     mkdirSync(logs);
@@ -193,7 +193,7 @@ describe("AuditLog", () => {
     new AuditLog(path).record({ caller: "c", tier: "t", tool: "x", args: {}, outcome: "ok" });
 
     expect(statSync(path).mode & 0o777).toBe(0o600);
-    expect(statSync(logs).mode & 0o777).toBe(0o700);
+    expect(statSync(logs).mode & 0o777).toBe(0o755);
   });
 
   it("shifts numbered generations on rotation, keeping older files and dropping only past the cap", () => {
