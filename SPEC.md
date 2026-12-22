@@ -17,6 +17,10 @@ Upstream design note (read-only reference, not vendored):
 - No `revoke` or `list_pending` on the agent-facing surface.
 - Not an in-runtime Node-RED plugin. Optional Phase 4 read-only `RED.hooks` probe only.
 
+## Decision records
+
+- [`docs/adr/0006-spike-build-vs-fork.md`](docs/adr/0006-spike-build-vs-fork.md) — spike #6 decided to build our own sidecar; `flow-otter` and `fx/mcp-node-red` were evaluated and not forked (reference only). Palette schema discovery uses HTTP `GET /nodes` (`Accept: application/json` plus parseable `Accept: text/html`), with no `/data/node_modules` mount.
+
 ## Runtime, transport and custody
 
 | Aspect               | v1 decision                                                                                                                                                                                                                                     |
