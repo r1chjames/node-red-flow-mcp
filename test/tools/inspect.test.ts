@@ -628,7 +628,7 @@ describe("error surfacing", () => {
 
     const listed = await client.listTools();
     expect(listed.tools.map((tool) => tool.name).sort()).toEqual(
-      [...INSPECT_TOOL_NAMES, "get_node_schema", "list_node_types"].sort(),
+      [...INSPECT_TOOL_NAMES, "get_node_schema", "list_node_types", "get_debug", "get_status"].sort(),
     );
 
     const result = await callTool(client, "list_flows");

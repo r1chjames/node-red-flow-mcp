@@ -1,4 +1,5 @@
 import type { ServerContext, ToolRegistrar } from "../server.js";
+import { registerCommsTools } from "./comms.js";
 import { registerInspectTools } from "./inspect.js";
 import { registerPaletteTools } from "./palette.js";
 
@@ -6,4 +7,5 @@ import { registerPaletteTools } from "./palette.js";
 export function registerAllTools(registrar: ToolRegistrar, context: ServerContext): void {
   registerInspectTools(registrar, context);
   registerPaletteTools(registrar, context);
+  registerCommsTools(registrar, context);
 }
