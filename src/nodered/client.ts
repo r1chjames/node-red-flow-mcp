@@ -24,6 +24,7 @@ interface RequestOptions {
   body?: unknown;
   headers?: Record<string, string>;
   json?: boolean;
+  accept?: "json" | "html";
 }
 
 export class UpstreamError extends Error {
@@ -150,7 +151,7 @@ export class NodeRedClient {
     const headers = new Headers(opts.headers);
     headers.set("Authorization", `Bearer ${this.token}`);
     headers.set("Node-RED-API-Version", "v2");
-    headers.set("Accept", "application/json");
+    headers.set("Accept", opts.accept === "html" ? "text/html" : "application/json");
     let body: string | undefined;
     if (opts.body !== undefined) {
       headers.set("Content-Type", "application/json");
@@ -171,6 +172,9 @@ export class NodeRedClient {
     const text = await response.text();
     if (!response.ok) {
       throw upstreamError(response.status, method, path, text);
+    }
+    if (opts.accept === "html") {
+      return text as T;
     }
     if (opts.json === false || text.trim() === "") {
       return undefined as T;
@@ -274,6 +278,11 @@ export class NodeRedClient {
 
   async getNodes(): Promise<NodeSetInfo[]> {
     return this.request<NodeSetInfo[]>("GET", "/nodes");
+  }
+
+  /** Fetches the editor palette HTML (node templates, registerType scripts and help blocks). */
+  async getNodesHtml(): Promise<string> {
+    return this.request<string>("GET", "/nodes", { accept: "html" });
   }
 
   async getContext(scope: ContextScope, id?: string, key?: string): Promise<ContextValue> {

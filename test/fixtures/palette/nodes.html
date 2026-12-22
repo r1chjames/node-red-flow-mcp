@@ -1,0 +1,256 @@
+<!-- --- [red-module:node-red/20-inject.html] --- -->
+<script type="text/html" data-template-name="inject">
+  <div class="form-row">
+    <label for="node-input-name">Name</label>
+    <input type="text" id="node-input-name" />
+  </div>
+</script>
+<script type="text/javascript">
+  RED.nodes.registerType("inject", {
+    category: "common",
+    defaults: {
+      name: { value: "" },
+      props: {
+        value: [{ p: "payload" }, { p: "topic", vt: "str" }],
+        validate: function (v, opt) {
+          if (!v || v.length === 0) {
+            return true;
+          }
+          return true;
+        },
+      },
+      repeat: {
+        value: "",
+        validate: function (v, opt) {
+          if (v === "" || (RED.validators.number()(v) && v >= 0 && v <= 2147483)) {
+            return true;
+          }
+          return false;
+        },
+      },
+      once: { value: false },
+      onceDelay: { value: 0.1 },
+      topic: { value: "" },
+      payload: {
+        value: "",
+        validate: function (v) {
+          return true;
+        },
+      },
+      payloadType: { value: "date" },
+    },
+    inputs: 0,
+    outputs: 1,
+    icon: "inject.svg",
+    color: "#a6bbcf",
+    label: function () {
+      return this.name || this._("inject.inject");
+    },
+  });
+</script>
+<script type="text/html" data-help-name="inject">
+  <p>
+    Injects a message into a flow either manually or at regular intervals. The message payload can be a
+    variety of types, including strings, JavaScript objects or the current time.
+  </p>
+  <h3>Outputs</h3>
+  <dl class="message-properties">
+    <dt>payload<span class="property-type">various</span></dt>
+    <dd>The configured payload of the message.</dd>
+  </dl>
+  <p>The second paragraph must never leak into the summary.</p>
+</script>
+
+<!-- --- [red-module:node-red/10-function.html] --- -->
+<script type="text/javascript">
+  RED.nodes.registerType("function", {
+    color: "#fdd0a2",
+    category: "function",
+    defaults: {
+      name: { value: "_DEFAULT_" },
+      func: { value: "\nreturn msg;" },
+      outputs: { value: 1 },
+      timeout: { value: RED.settings.functionTimeout || 0 },
+      noerr: {
+        value: 0,
+        required: true,
+        validate: function (v, opt) {
+          if (!v) {
+            return true;
+          }
+          return RED._("node-red:function.error.invalid-js");
+        },
+      },
+      initialize: { value: "" },
+      finalize: { value: "" },
+      libs: {
+        value: [],
+        validate: function (v, opt) {
+          if (!v) {
+            return true;
+          }
+          for (var i = 0, l = v.length; i < l; i++) {
+            var m = v[i];
+            if (!m.module) {
+              return false;
+            }
+          }
+          return true;
+        },
+      },
+    },
+    inputs: 1,
+    outputs: 1,
+    icon: "function.svg",
+    label: function () {
+      return this.name || this._("function.function");
+    },
+  });
+</script>
+<script type="text/html" data-help-name="function">
+  <p>A JavaScript <b>function</b> to run against the messages being received by the node.</p>
+  <p>The messages are passed in as a JavaScript object called <code>msg</code>.</p>
+  <p>By convention it will have a <code>msg.payload</code> property containing the body of the message.</p>
+</script>
+
+<!-- --- [red-module:node-red/10-switch.html] --- -->
+<script type="text/javascript">
+  RED.nodes.registerType("switch", {
+    color: "#E2D96E",
+    category: "function",
+    defaults: {
+      name: { value: "" },
+      property: {
+        value: "payload",
+        required: true,
+        label: RED._("node-red:common.label.payload"),
+        validate: RED.validators.typedInput("propertyType", false),
+      },
+      propertyType: { value: "msg" },
+      rules: {
+        value: [{ t: "eq", v: "", vt: "str" }],
+        validate: function (rules, opt) {
+          if (!rules || rules.length === 0) {
+            return true;
+          }
+          return true;
+        },
+      },
+      checkall: { value: "true", required: true },
+      repair: { value: false },
+      outputs: { value: 1 },
+    },
+    inputs: 1,
+    outputs: 1,
+    outputLabels: function (index) {
+      var rule = this.rules[index];
+      return rule ? rule.t : "";
+    },
+  });
+</script>
+<script type="text/html" data-help-name="switch">
+  <p>Route messages based on their property values or sequence position.</p>
+  <p>Rules are evaluated in order until one matches.</p>
+</script>
+
+<!-- --- [red-module:node-red/10-mqtt.html] --- -->
+<script type="text/json" data-template-name="mqtt-broker"></script>
+<script type="text/javascript">
+  RED.nodes.registerType("mqtt-broker", {
+    category: "config",
+    defaults: {
+      name: { value: "" },
+      broker: { value: "", required: true },
+      port: {
+        value: 1883,
+        required: false,
+        label: RED._("node-red:mqtt.label.port"),
+        validate: RED.validators.number(true),
+      },
+      tls: { type: "tls-config", required: false },
+      clientid: {
+        value: "",
+        validate: function (v, opt) {
+          return true;
+        },
+      },
+      autoConnect: { value: true },
+      usetls: { value: false },
+      protocolVersion: { value: 4 },
+      keepalive: { value: 60 },
+      birthMsg: { value: {} },
+      birthTopic: { value: "", validate: validateMQTTPublishTopic },
+    },
+    credentials: {
+      user: { type: "text" },
+      password: { type: "password" },
+    },
+    label: function () {
+      return this.name || this.clientid + "@" + this.broker;
+    },
+  });
+  RED.nodes.registerType("mqtt in", {
+    category: "network",
+    defaults: {
+      name: { value: "" },
+      topic: {
+        value: "",
+        validate: function (v, opt) {
+          if (this.inputs === 1) {
+            return true;
+          }
+          return RED.validators.regex(/^(#$|(\+|[^+#]*)(\/(\+|[^+#]*))*(\/(\+|#|[^+#]*))?$)/)(v);
+        },
+      },
+      qos: { value: "2" },
+      datatype: { value: "auto-detect", required: true },
+      broker: { type: "mqtt-broker", required: true, label: RED._("node-red:mqtt.label.broker") },
+      nl: { value: false },
+      rap: { value: true },
+      rh: { value: 0 },
+      inputs: { value: 0 },
+    },
+    color: "#d8bfd8",
+    inputs: 0,
+    outputs: 1,
+    icon: "bridge.svg",
+    label: function () {
+      return this.name || this.topic || "mqtt";
+    },
+  });
+</script>
+
+<!-- --- [red-module:node-red-contrib-acme/10-acme.html] --- -->
+<script type="text/javascript">
+  RED.nodes.registerType("acme-config", {
+    category: "config",
+    defaults: {
+      name: { value: "" },
+      apiKey: { value: "", required: true },
+      region: { value: "eu-west" },
+    },
+    credentials: {
+      apiKey: { type: "password" },
+    },
+    inputs: 0,
+    outputs: 0,
+  });
+  RED.nodes.registerType("acme-sensor", {
+    category: "devices",
+    defaults: {
+      name: { value: "" },
+      endpoint: { value: "https://api.acme.example/v1", required: true },
+      interval: { value: 30 },
+      options: { value: { unit: "celsius", retries: 3 } },
+      legacyOutput: { value: true },
+    },
+    inputs: 1,
+    outputs: 2,
+    icon: "acme.svg",
+  });
+</script>
+<script type="text/html" data-help-name="acme-sensor">
+  <p>Reads <b>temperature</b> &amp; humidity from an ACME sensor over HTTPS.</p>
+  <p>Requires an <i>acme-config</i> node with a valid API key.</p>
+  <p>A third paragraph with <code>msg.payload</code> details.</p>
+</script>

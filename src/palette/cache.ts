@@ -1,0 +1,83 @@
+import type { NodeSetInfo } from "../nodered/types.js";
+import { extractPalette, type NodeSchema } from "./extractor.js";
+
+/** The two Admin API calls the palette is built from. */
+export interface PaletteSource {
+  getNodes(): Promise<NodeSetInfo[]>;
+  getNodesHtml(): Promise<string>;
+}
+
+export interface PaletteCacheOptions {
+  source: PaletteSource;
+  /** Cache lifetime in ms; defaults to 5 minutes. */
+  ttlMs?: number;
+  /** Injectable clock (ms since epoch) for tests. */
+  now?: () => number;
+}
+
+export const DEFAULT_PALETTE_TTL_MS = 5 * 60 * 1000;
+
+interface CacheEntry {
+  schemas: NodeSchema[];
+  byType: Map<string, NodeSchema>;
+  expiresAt: number;
+}
+
+/** TTL cache over the palette extractor with a single in-flight refresh. */
+export class PaletteCache {
+  private readonly source: PaletteSource;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
+  private entry?: CacheEntry;
+  private inflight?: Promise<CacheEntry>;
+  private generation = 0;
+
+  constructor(options: PaletteCacheOptions) {
+    this.source = options.source;
+    this.ttlMs = options.ttlMs ?? DEFAULT_PALETTE_TTL_MS;
+    this.now = options.now ?? Date.now;
+  }
+
+  /** Every extracted schema, sorted by type. */
+  async list(): Promise<NodeSchema[]> {
+    return (await this.load()).schemas;
+  }
+
+  /** One schema by Node-RED type, or undefined when the type is not installed. */
+  async get(type: string): Promise<NodeSchema | undefined> {
+    return (await this.load()).byType.get(type);
+  }
+
+  /** Drops the cached palette and any refresh in flight. */
+  invalidate(): void {
+    this.generation += 1;
+    this.entry = undefined;
+    this.inflight = undefined;
+  }
+
+  private async load(): Promise<CacheEntry> {
+    const current = this.entry;
+    if (current && this.now() < current.expiresAt) return current;
+    if (this.inflight) return this.inflight;
+
+    const generation = this.generation;
+    const promise = (async () => {
+      const [nodeSets, html] = await Promise.all([this.source.getNodes(), this.source.getNodesHtml()]);
+      const schemas = extractPalette(html, nodeSets);
+      return {
+        schemas,
+        byType: new Map(schemas.map((schema) => [schema.type, schema])),
+        expiresAt: this.now() + this.ttlMs,
+      };
+    })();
+    this.inflight = promise;
+    try {
+      const entry = await promise;
+      // A refresh started before invalidate() must not repopulate the cache.
+      if (this.generation === generation) this.entry = entry;
+      return entry;
+    } finally {
+      if (this.inflight === promise) this.inflight = undefined;
+    }
+  }
+}
