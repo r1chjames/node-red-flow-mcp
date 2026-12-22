@@ -15,7 +15,12 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/package.json ./
 
-# Numeric, non-root uid so runAsNonRoot can be enforced by the chart.
+RUN addgroup -g 10001 -S app \
+  && adduser -u 10001 -S -G app -h /data app \
+  && mkdir -p /data && chown app:app /data
+
+# Named non-root user keeps a numeric uid so the chart can enforce runAsNonRoot,
+# while giving os.homedir() and runtime writes a writable home directory.
 USER 10001:10001
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \

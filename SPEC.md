@@ -207,6 +207,8 @@ not cut the call at ~60s; the agent loops while it returns `pending` / `running`
 - **Prompts:** `author_flow_from_spec`, `diagnose_flow`, `explain_flow`, `review_change`.
 - **Resources (optional mirrors of tools):** node-type catalog, house conventions doc,
   snapshot history. Tools are authoritative; resources are for clients that read them.
+- **Tier:** both prompts and resources are `read`-tier. The tier map makes anything
+  absent from it unreachable, so they must be listed under `read` to be callable at all.
 
 ## Draft model: `$ref` and `draft_patch`
 
