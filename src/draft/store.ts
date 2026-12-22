@@ -222,7 +222,9 @@ export class DraftStore {
           this.removeFile(draftId);
           continue;
         }
-        this.drafts.set(draftId, parsed);
+        const sanitized = stripCredentials(parsed) as Draft;
+        this.drafts.set(draftId, sanitized);
+        if (JSON.stringify(sanitized) !== JSON.stringify(parsed)) this.writeFile(sanitized);
       } catch {
         this.removeFile(draftId);
       }

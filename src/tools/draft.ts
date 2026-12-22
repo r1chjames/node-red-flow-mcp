@@ -1,11 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import {
-  buildDraftExport,
-  computeDraftDiff,
-  renderMermaidFlowchart,
-  stripCredentialValues,
-} from "../diff/index.js";
+import { buildDraftExport, computeDraftDiff, renderMermaidFlowchart } from "../diff/index.js";
 import { draftPatch, type PatchOp, type PatchSchemaSource } from "../draft/patch.js";
 import { draftRebase } from "../draft/rebase.js";
 import { draftBegin, draftDiscard, type FlowSource } from "../draft/session.js";
@@ -434,7 +429,8 @@ export function registerDraftTools(
         try {
           const live = await getClient().getFlows();
           if (live.rev === draft.base_rev) {
-            baseFlows = stripCredentialValues(live.flows) as NodeRedNode[];
+            // Pass raw live flows: the validator only inspects credential-key presence, never values.
+            baseFlows = live.flows;
           }
         } catch {
           // Live baseline is optional; validation still runs against the draft alone.
