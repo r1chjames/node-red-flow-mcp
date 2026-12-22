@@ -3,7 +3,20 @@
 // - cross-client ownership => ERR_TIER_FORBIDDEN: the 14 SPEC codes have no ownership code and this is
 //   the nearest existing refusal that does not leak draft contents.
 import { randomUUID } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  closeSync,
+  constants,
+  fchmodSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { McpError } from "../errors.js";
@@ -14,6 +27,8 @@ import type { Draft, DraftMetadata, DraftOpRecord, DraftOwner } from "./types.js
 
 export const DEFAULT_DRAFT_TTL_MS = 60 * 60_000;
 export const DEFAULT_SWEEP_INTERVAL_MS = 60_000;
+/** Largest timestamp a JS Date can represent (ms), also the TTL upper bound. */
+export const MAX_DRAFT_TTL_MS = 8_640_000_000_000_000;
 
 const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 let tmpCounter = 0;
@@ -23,9 +38,20 @@ export function draftDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   return configured || join(tmpdir(), "node-red-flow-mcp", "drafts");
 }
 
+// Validates after multiplication so an env like 1e308 falls back instead of overflowing to Infinity.
+function validTtlMs(value: number): number | undefined {
+  if (!Number.isFinite(value) || value <= 0 || value >= MAX_DRAFT_TTL_MS) return undefined;
+  return value;
+}
+
 export function ttlMsFromEnv(env: NodeJS.ProcessEnv = process.env): number {
   const minutes = Number(env.NODERED_DRAFT_TTL_MIN);
-  return Number.isFinite(minutes) && minutes > 0 ? minutes * 60_000 : DEFAULT_DRAFT_TTL_MS;
+  if (!Number.isFinite(minutes) || minutes <= 0) return DEFAULT_DRAFT_TTL_MS;
+  return validTtlMs(minutes * 60_000) ?? DEFAULT_DRAFT_TTL_MS;
+}
+
+function isValidDraftId(draftId: string): boolean {
+  return DRAFT_ID_RE.test(draftId);
 }
 
 export interface DraftStoreOptions {
@@ -100,16 +126,12 @@ export class DraftStore {
 
   constructor(options: DraftStoreOptions = {}) {
     this.dir = options.dir ?? draftDirFromEnv();
-    this.defaultTtlMs = options.ttlMs ?? ttlMsFromEnv();
+    this.defaultTtlMs = validTtlMs(options.ttlMs ?? ttlMsFromEnv()) ?? DEFAULT_DRAFT_TTL_MS;
     this.now = options.now ?? Date.now;
     this.persistEnabled = options.persist ?? true;
 
     if (this.persistEnabled) {
-      try {
-        mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-      } catch {
-        // best-effort: persistence writes report their own failures
-      }
+      this.ensureDir();
       this.loadExisting();
     }
 
@@ -124,6 +146,36 @@ export class DraftStore {
     return join(this.dir, `${draftId}.json`);
   }
 
+  /** Refuses symlinked/non-directory/wrong-owner draft dirs; creates a fresh 0700 dir when absent. */
+  private ensureDir(): void {
+    let stats;
+    try {
+      stats = lstatSync(this.dir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+      stats = lstatSync(this.dir);
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw new Error(`draft dir "${this.dir}" is not a regular directory`);
+    }
+    const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+    if (uid !== undefined && stats.uid !== uid) {
+      throw new Error(`draft dir "${this.dir}" is not owned by uid ${uid}`);
+    }
+    if ((stats.mode & 0o777) !== 0o700) chmodSync(this.dir, 0o700);
+  }
+
+  private fileExists(draftId: string): boolean {
+    try {
+      lstatSync(this.filePath(draftId));
+      return true;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return false;
+      throw err;
+    }
+  }
+
   private loadExisting(): void {
     let names: string[];
     try {
@@ -134,9 +186,14 @@ export class DraftStore {
     for (const name of names) {
       if (!name.endsWith(".json")) continue;
       const draftId = name.slice(0, -".json".length);
-      if (!DRAFT_ID_RE.test(draftId)) continue;
+      if (!isValidDraftId(draftId)) continue;
       const path = join(this.dir, name);
       try {
+        const stats = lstatSync(path);
+        if (!stats.isFile() || stats.isSymbolicLink()) {
+          unlinkSync(path);
+          continue;
+        }
         const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
         if (!isValidDraft(parsed, draftId) || this.now() >= Date.parse(parsed.expires_at)) {
           this.removeFile(draftId);
@@ -150,11 +207,31 @@ export class DraftStore {
   }
 
   private writeFile(draft: Draft): void {
-    mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    if (!isValidDraftId(draft.draft_id)) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", `invalid draft_id "${draft.draft_id}"`, {
+        draft_id: draft.draft_id,
+      });
+    }
+    this.ensureDir();
     const finalPath = this.filePath(draft.draft_id);
+    try {
+      const existing = lstatSync(finalPath);
+      if (existing.isSymbolicLink() || !existing.isFile()) {
+        throw new Error(`refusing to write draft through non-regular file "${finalPath}"`);
+      }
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
     const tmpPath = join(this.dir, `.${draft.draft_id}.${process.pid}.${Date.now()}.${tmpCounter++}.tmp`);
     try {
-      writeFileSync(tmpPath, JSON.stringify(draft, null, 2), { mode: 0o600 });
+      const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+      const fd = openSync(tmpPath, flags, 0o600);
+      try {
+        fchmodSync(fd, 0o600);
+        writeSync(fd, JSON.stringify(draft, null, 2));
+      } finally {
+        closeSync(fd);
+      }
       renameSync(tmpPath, finalPath);
     } catch (err) {
       try {
@@ -183,14 +260,35 @@ export class DraftStore {
   }
 
   begin(input: DraftBeginInput): Draft {
+    const draftId = input.draft_id ?? randomUUID();
+    if (!isValidDraftId(draftId)) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", `invalid draft_id "${draftId}"`, { draft_id: draftId });
+    }
+    if (this.drafts.has(draftId) || (this.persistEnabled && this.fileExists(draftId))) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", `draft ${draftId} already exists; refusing to overwrite`, {
+        draft_id: draftId,
+      });
+    }
     const createdAt = new Date(this.now());
     const ttlMs = input.ttlMs ?? this.defaultTtlMs;
+    const expiresMs = createdAt.getTime() + ttlMs;
+    if (
+      !Number.isFinite(ttlMs) ||
+      ttlMs <= 0 ||
+      !Number.isFinite(createdAt.getTime()) ||
+      !Number.isFinite(expiresMs) ||
+      expiresMs > MAX_DRAFT_TTL_MS
+    ) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", "draft TTL is invalid or out of range", {
+        ttl_ms: ttlMs,
+      });
+    }
     const draft: Draft = {
-      draft_id: input.draft_id ?? randomUUID(),
+      draft_id: draftId,
       owner: { client: input.owner.client, tier: input.owner.tier },
       base_rev: input.base_rev,
       created_at: createdAt.toISOString(),
-      expires_at: new Date(createdAt.getTime() + ttlMs).toISOString(),
+      expires_at: new Date(expiresMs).toISOString(),
       flows: structuredClone(input.flows),
       seq: 0,
       ops: [],
@@ -210,7 +308,7 @@ export class DraftStore {
   }
 
   get(draft_id: string, ownerClient: string): Draft {
-    if (!DRAFT_ID_RE.test(draft_id)) {
+    if (!isValidDraftId(draft_id)) {
       throw new McpError(
         "ERR_DRAFT_EXPIRED",
         `draft ${draft_id} is missing or expired; call draft_begin to start a new draft`,
@@ -243,11 +341,16 @@ export class DraftStore {
   }
 
   save(draft: Draft): void {
+    if (!isValidDraftId(draft.draft_id)) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", `invalid draft_id "${draft.draft_id}"`, {
+        draft_id: draft.draft_id,
+      });
+    }
     this.persist(draft);
   }
 
   discard(draft_id: string, ownerClient: string): boolean {
-    if (!DRAFT_ID_RE.test(draft_id)) return false;
+    if (!isValidDraftId(draft_id)) return false;
     const draft = this.drafts.get(draft_id);
     if (!draft) return false;
     if (this.now() >= Date.parse(draft.expires_at)) {

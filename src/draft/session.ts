@@ -1,5 +1,5 @@
 import { McpError } from "../errors.js";
-import type { FlowsResponse } from "../nodered/types.js";
+import type { FlowsResponse, NodeRedNode } from "../nodered/types.js";
 import type { DraftStore } from "./store.js";
 import type { DraftOwner } from "./types.js";
 
@@ -27,8 +27,26 @@ export interface BeginDraftResult {
   flow_ids?: string[];
 }
 
+/** Deep-removes every `credentials` property; secrets are never snapshotted or persisted. */
+function stripCredentialValues(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stripCredentialValues(item));
+  if (value !== null && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "credentials") continue;
+      copy[key] = stripCredentialValues(entry);
+    }
+    return copy;
+  }
+  return value;
+}
+
 export async function draftBegin(deps: DraftSession, input: BeginDraftInput): Promise<BeginDraftResult> {
   const { flows, rev } = await deps.client.getFlows();
+  // Strip credential values defensively: Node-RED GET /flows may leak them in mocks/proxies,
+  // and draft snapshots persist to disk. Credential key names are not needed for staging
+  // (credential-preservation is enforced by #17's update_node omitting `credentials`).
+  const snapshot = stripCredentialValues(flows) as NodeRedNode[];
   let flow_ids: string[] | undefined;
   if (input.flow_ids !== undefined) {
     if (input.flow_ids.length === 0) {
@@ -48,7 +66,7 @@ export async function draftBegin(deps: DraftSession, input: BeginDraftInput): Pr
   const draft = deps.store.begin({
     owner: input.owner,
     base_rev: rev,
-    flows,
+    flows: snapshot,
     ...(flow_ids !== undefined ? { flow_ids } : {}),
     ...(input.description !== undefined ? { description: input.description } : {}),
     ...(input.ttlMs !== undefined ? { ttlMs: input.ttlMs } : {}),

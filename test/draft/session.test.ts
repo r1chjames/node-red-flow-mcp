@@ -14,6 +14,30 @@ const fixture = JSON.parse(
   readFileSync(new URL("../fixtures/flows/sample-flows.json", import.meta.url), "utf8"),
 ) as { rev: string; flows: NodeRedNode[] };
 
+const SECRET_VALUES = [
+  "mqtt-user-secret",
+  "mqtt-pass-secret",
+  "TLS-CERT-SECRET",
+  "TLS-KEY-SECRET",
+  "CA-SECRET-VALUE",
+  "MEMBER-CRED-SECRET",
+];
+
+function withoutCredentials(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => withoutCredentials(item));
+  if (value !== null && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "credentials") continue;
+      copy[key] = withoutCredentials(entry);
+    }
+    return copy;
+  }
+  return value;
+}
+
+const expectedFlows = withoutCredentials(fixture.flows) as NodeRedNode[];
+
 const ownerA: DraftOwner = { client: "client-a", tier: "stage" };
 const ownerB: DraftOwner = { client: "client-b", tier: "deploy" };
 const START = 1_700_000_000_000;
@@ -68,10 +92,20 @@ describe("draftBegin", () => {
     expect(Object.hasOwn(result, "description")).toBe(false);
 
     const draft = store.get(result.draft_id, ownerA.client);
-    expect(draft.flows).toEqual(fixture.flows);
+    expect(draft.flows).toEqual(expectedFlows);
     expect(draft.flows).toHaveLength(fixture.flows.length);
     expect(draft.flows.some((node) => node.id === "tab_heating")).toBe(true);
     expect(draft.flows.some((node) => node.id === "cfg_mqtt")).toBe(true);
+
+    // Credential values are stripped from the snapshot and the persisted file.
+    for (const node of draft.flows) expect(Object.hasOwn(node, "credentials")).toBe(false);
+    const serialized = JSON.stringify(draft.flows);
+    for (const secret of SECRET_VALUES) expect(serialized).not.toContain(secret);
+    const persisted = readFileSync(join(tmp, "drafts", `${result.draft_id}.json`), "utf8");
+    for (const secret of SECRET_VALUES) expect(persisted).not.toContain(secret);
+    expect(JSON.parse(persisted).flows).toEqual(expectedFlows);
+    // The live fixture is not mutated by stripping.
+    expect(fixture.flows.find((node) => node.id === "cfg_mqtt")?.credentials).toBeDefined();
     expect(draft.owner).toEqual({ client: "client-a", tier: "stage" });
     expect(draft.seq).toBe(0);
     expect(draft.ops).toEqual([]);
@@ -96,7 +130,7 @@ describe("draftBegin", () => {
     expect(result.flow_ids).toEqual(["sf_util", "tab_heating"]);
     const draft = store.get(result.draft_id, ownerA.client);
     expect(draft.flow_ids).toEqual(["sf_util", "tab_heating"]);
-    expect(draft.flows).toEqual(fixture.flows);
+    expect(draft.flows).toEqual(expectedFlows);
     expect(draft.flows.some((node) => node.id === "tab_hot_water")).toBe(true);
     expect(draftFlowInScope(draft, "tab_heating")).toBe(true);
     expect(draftFlowInScope(draft, "tab_hot_water")).toBe(false);
@@ -134,7 +168,7 @@ describe("draft isolation", () => {
     const heated = draftA.flows.find((node) => node.id === "tab_heating");
     if (heated) heated.name = "changed";
 
-    expect(draftB.flows).toEqual(fixture.flows);
+    expect(draftB.flows).toEqual(expectedFlows);
     expect(fixture.flows.some((node) => node.id === "n_fake")).toBe(false);
     expect(fixture.flows.find((node) => node.id === "tab_heating")?.name).toBeUndefined();
 

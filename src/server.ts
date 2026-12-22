@@ -10,6 +10,7 @@ import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { registerReadPrompts } from "./prompts/read.js";
 import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
+import { stopSharedDraftStore } from "./draft/store.js";
 import { stopSharedCommsClient } from "./tools/comms.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -298,8 +299,11 @@ export async function startHttpServer(
       else res.destroy();
     });
   });
-  // Release the shared /comms socket when the HTTP server shuts down.
-  http.on("close", () => stopSharedCommsClient());
+  // Release the shared /comms socket and draft store timer when the HTTP server shuts down.
+  http.on("close", () => {
+    stopSharedCommsClient();
+    stopSharedDraftStore();
+  });
 
   return new Promise((resolve, reject) => {
     http.on("error", (err) => reject(err));
@@ -323,6 +327,7 @@ export function watchStdinShutdown(
     stream.off("end", stop);
     stream.off("close", stop);
     stopSharedCommsClient();
+    stopSharedDraftStore();
   };
   stream.on("end", stop);
   stream.on("close", stop);

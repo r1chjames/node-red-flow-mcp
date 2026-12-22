@@ -1,16 +1,33 @@
-import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { EventEmitter } from "node:events";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DRAFT_TTL_MS,
   DraftStore,
+  MAX_DRAFT_TTL_MS,
   draftDirFromEnv,
+  getSharedDraftStore,
+  setSharedDraftStore,
+  stopSharedDraftStore,
   ttlMsFromEnv,
   type DraftStoreOptions,
 } from "../../src/draft/store.js";
 import { McpError } from "../../src/errors.js";
 import type { NodeRedNode } from "../../src/nodered/types.js";
+import { watchStdinShutdown } from "../../src/server.js";
 
 const CLIENT_A = "client-a";
 const CLIENT_B = "client-b";
@@ -54,6 +71,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  stopSharedDraftStore();
   for (const store of stores) store.close();
   rmSync(tmp, { recursive: true, force: true });
 });
@@ -94,6 +112,89 @@ describe("begin", () => {
     expect(existsSync(file)).toBe(true);
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(statSync(dir).mode & 0o777).toBe(0o700);
+  });
+
+  it("rejects traversal draft_ids and duplicate draft_ids without overwriting", () => {
+    const dir = join(tmp, "drafts");
+    const store = makeStore({ dir });
+
+    for (const bad of ["../escape", "bad/id", "", "a".repeat(129), "bad.id"]) {
+      expectError(
+        () =>
+          store.begin({
+            owner: { client: CLIENT_A, tier: "stage" },
+            base_rev: "rev-1",
+            flows: [node("n1")],
+            draft_id: bad,
+          }),
+        "ERR_SCHEMA_VALIDATION",
+      );
+    }
+    expect(existsSync(join(tmp, "escape.json"))).toBe(false);
+    expect(readdirSync(dir)).toEqual([]);
+
+    const first = store.begin({
+      owner: { client: CLIENT_A, tier: "stage" },
+      base_rev: "rev-1",
+      flows: [node("n1")],
+      description: "original",
+      draft_id: "fixed-id",
+    });
+    const file = join(dir, "fixed-id.json");
+    const before = readFileSync(file, "utf8");
+
+    expectError(
+      () =>
+        store.begin({
+          owner: { client: CLIENT_B, tier: "deploy" },
+          base_rev: "rev-2",
+          flows: [node("evil")],
+          draft_id: "fixed-id",
+        }),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(store.get("fixed-id", CLIENT_A)).toBe(first);
+    expect(store.get("fixed-id", CLIENT_A).owner.client).toBe(CLIENT_A);
+    expect(store.get("fixed-id", CLIENT_A).base_rev).toBe("rev-1");
+    expect(readFileSync(file, "utf8")).toBe(before);
+
+    store.close();
+    const store2 = makeStore({ dir });
+    expectError(
+      () =>
+        store2.begin({
+          owner: { client: CLIENT_B, tier: "deploy" },
+          base_rev: "rev-2",
+          flows: [node("n2")],
+          draft_id: "fixed-id",
+        }),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(store2.get("fixed-id", CLIENT_A).owner.client).toBe(CLIENT_A);
+  });
+
+  it("rejects invalid or date-overflowing TTLs", () => {
+    const store = makeStore();
+    const boundary = store.begin({
+      owner: { client: CLIENT_A, tier: "stage" },
+      base_rev: "rev-1",
+      flows: [node("n1")],
+      ttlMs: MAX_DRAFT_TTL_MS - now,
+    });
+    expect(boundary.expires_at).toBe(new Date(MAX_DRAFT_TTL_MS).toISOString());
+
+    for (const ttl of [MAX_DRAFT_TTL_MS, MAX_DRAFT_TTL_MS * 2, Infinity, Number.NaN, 0, -1]) {
+      expectError(
+        () =>
+          store.begin({
+            owner: { client: CLIENT_A, tier: "stage" },
+            base_rev: "rev-1",
+            flows: [node("n1")],
+            ttlMs: ttl,
+          }),
+        "ERR_SCHEMA_VALIDATION",
+      );
+    }
   });
 
   it("records optional description and flow_ids and honors custom ttlMs", () => {
@@ -416,6 +517,74 @@ describe("persistence", () => {
   });
 });
 
+describe("storage hardening", () => {
+  it("rejects symlinked or non-directory draft dirs without touching the target", () => {
+    const target = join(tmp, "target");
+    mkdirSync(target, { recursive: true });
+    const link = join(tmp, "link-drafts");
+    symlinkSync(target, link, "dir");
+    const storesBefore = stores.length;
+
+    expect(() => new DraftStore({ dir: link, now: clock, sweepIntervalMs: 0 })).toThrow(
+      /not a regular directory/,
+    );
+    const filePath = join(tmp, "not-a-dir");
+    writeFileSync(filePath, "x");
+    expect(() => new DraftStore({ dir: filePath, now: clock, sweepIntervalMs: 0 })).toThrow(
+      /not a regular directory/,
+    );
+    expect(stores.length).toBe(storesBefore);
+    expect(readdirSync(target)).toEqual([]);
+  });
+
+  it("refuses to write through a symlink at the draft file path and skips symlinked files on load", () => {
+    const dir = join(tmp, "drafts");
+    const store = makeStore({ dir });
+    const draft = store.begin({
+      owner: { client: CLIENT_A, tier: "stage" },
+      base_rev: "rev-1",
+      flows: [node("n1")],
+    });
+    const file = join(dir, `${draft.draft_id}.json`);
+    const outside = join(tmp, "outside.json");
+    writeFileSync(outside, "keep");
+    unlinkSync(file);
+    symlinkSync(outside, file, "file");
+
+    expect(() => store.save(draft)).toThrow(/non-regular file/);
+    expect(readFileSync(outside, "utf8")).toBe("keep");
+
+    store.close();
+    const store2 = makeStore({ dir });
+    expect(store2.list()).toEqual([]);
+    expect(existsSync(file)).toBe(false);
+    expect(readFileSync(outside, "utf8")).toBe("keep");
+  });
+
+  it("stops the shared store when replaced and on stdio shutdown", () => {
+    const first = makeStore({ dir: join(tmp, "first") });
+    const second = makeStore({ dir: join(tmp, "second") });
+    const closeFirst = vi.spyOn(first, "close");
+    const closeSecond = vi.spyOn(second, "close");
+
+    setSharedDraftStore(first);
+    setSharedDraftStore(second);
+    expect(closeFirst).toHaveBeenCalledTimes(1);
+    expect(closeSecond).not.toHaveBeenCalled();
+
+    const stream = new EventEmitter();
+    watchStdinShutdown(stream as unknown as Pick<NodeJS.ReadableStream, "on" | "off">);
+    stream.emit("end");
+    expect(closeSecond).toHaveBeenCalledTimes(1);
+    expect(stream.listenerCount("end")).toBe(0);
+
+    const fresh = getSharedDraftStore();
+    expect(fresh).not.toBe(second);
+    stopSharedDraftStore();
+    stopSharedDraftStore();
+  });
+});
+
 describe("env helpers", () => {
   it("resolves the default draft directory outside cwd and respects NODERED_DRAFT_DIR", () => {
     const fallback = join(tmpdir(), "node-red-flow-mcp", "drafts");
@@ -431,8 +600,13 @@ describe("env helpers", () => {
     expect(DEFAULT_DRAFT_TTL_MS).toBe(60 * 60_000);
     expect(ttlMsFromEnv({ NODERED_DRAFT_TTL_MIN: "5" })).toBe(300_000);
 
-    for (const bad of ["banana", "-5", "0", "", "NaN"]) {
+    for (const bad of ["banana", "-5", "0", "", "NaN", "1e308", "Infinity"]) {
       expect(ttlMsFromEnv({ NODERED_DRAFT_TTL_MIN: bad })).toBe(DEFAULT_DRAFT_TTL_MS);
     }
+    // Near the maximum Date bound the multiply result equals MAX_DRAFT_TTL_MS and must fall back.
+    expect(ttlMsFromEnv({ NODERED_DRAFT_TTL_MIN: String(MAX_DRAFT_TTL_MS / 60_000) })).toBe(
+      DEFAULT_DRAFT_TTL_MS,
+    );
+    expect(ttlMsFromEnv({ NODERED_DRAFT_TTL_MIN: "1e10" })).toBe(6e14);
   });
 });
