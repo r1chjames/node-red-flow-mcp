@@ -18,7 +18,7 @@ const NO_PROTECTED_TABS = (): Set<string> => new Set<string>();
 
 const DEFAULT_NODERED_URL = "http://127.0.0.1:1880";
 
-function clientFromEnv(): NodeRedClient {
+export function clientFromEnv(): NodeRedClient {
   const baseUrl = process.env.NODERED_URL?.trim() || DEFAULT_NODERED_URL;
   const token = process.env.NODERED_TOKEN?.trim();
   if (!token) {
@@ -37,7 +37,7 @@ function errorResult(payload: Record<string, unknown>): CallToolResult {
   return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
 }
 
-async function invoke(action: () => Promise<unknown>): Promise<CallToolResult> {
+export async function invoke(action: () => Promise<unknown>): Promise<CallToolResult> {
   try {
     return ok(await action());
   } catch (error) {
@@ -56,7 +56,7 @@ async function invoke(action: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-function readTool<S extends z.ZodRawShape>(
+export function readTool<S extends z.ZodRawShape>(
   registrar: ToolRegistrar,
   name: string,
   description: string,

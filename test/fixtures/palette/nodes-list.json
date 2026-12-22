@@ -1,0 +1,37 @@
+[
+  {
+    "id": "node-red/20-inject",
+    "name": "20-inject.html",
+    "module": "node-red",
+    "types": ["inject"],
+    "enabled": true
+  },
+  {
+    "id": "node-red/10-function",
+    "name": "10-function.html",
+    "module": "node-red",
+    "types": ["function"],
+    "enabled": true
+  },
+  {
+    "id": "node-red/10-switch",
+    "name": "10-switch.html",
+    "module": "node-red",
+    "types": ["switch"],
+    "enabled": true
+  },
+  {
+    "id": "node-red/10-mqtt",
+    "name": "10-mqtt.html",
+    "module": "node-red",
+    "types": ["mqtt in", "mqtt-broker"],
+    "enabled": true
+  },
+  {
+    "id": "node-red-contrib-acme/10-acme",
+    "name": "10-acme.html",
+    "module": "node-red-contrib-acme",
+    "types": ["acme-config", "acme-sensor"],
+    "enabled": true
+  }
+]

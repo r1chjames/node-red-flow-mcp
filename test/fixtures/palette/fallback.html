@@ -1,0 +1,15 @@
+<!-- --- [red-module:node-red-contrib-legacy/10-legacy.html] --- -->
+<script type="text/javascript">
+  var broken = ;
+  RED.nodes.registerType('legacy',{
+      category: 'legacy',
+      defaults: {
+          name: {value:""},
+          endpoint: {value:"http://example.invalid/api", required: true},
+          broker: {type:"mqtt-broker", required:true}
+      },
+      credentials: { token: {type:"password"} },
+      inputs: 1,
+      outputs: 1
+  });
+</script>
