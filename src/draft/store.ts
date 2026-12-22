@@ -223,8 +223,15 @@ export class DraftStore {
           continue;
         }
         const sanitized = stripCredentials(parsed) as Draft;
+        if (JSON.stringify(sanitized) !== JSON.stringify(parsed)) {
+          // Best-effort clean rewrite; a failed rewrite must never delete the valid legacy file.
+          try {
+            this.writeFile(sanitized);
+          } catch {
+            // Keep the original file; the next save will rewrite sanitized.
+          }
+        }
         this.drafts.set(draftId, sanitized);
-        if (JSON.stringify(sanitized) !== JSON.stringify(parsed)) this.writeFile(sanitized);
       } catch {
         this.removeFile(draftId);
       }
