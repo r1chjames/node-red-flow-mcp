@@ -468,14 +468,13 @@ jobs:
           {
             echo "== flow-otter contract source inspection =="
             echo "transports: $(ls src/server/transport | tr '\n' ' ')"
-            echo "Streamable HTTP references: $(grep -rli 'StreamableHTTP' src | wc -l)"
-            echo "rev/409 handling: $(grep -c '409' src/adapters/nodered/client.ts) hits in client.ts"
-            echo "default deploy mode: $(grep -E \"DEFAULT_DEPLOY_MODE\" src/adapters/nodered/deploy.ts | head -1)"
-            echo "palette fetch: $(grep -nE \"GET.*'/nodes'|'/nodes'\" src/adapters/nodered/client.ts | head -3)"
-            echo "Accept header near /nodes: $(grep -B2 -A2 \"'/nodes'\" src/adapters/nodered/client.ts | tr '\n' ' ')"
+            echo "Streamable HTTP references: $(grep -rli StreamableHTTP src | wc -l)"
+            echo "rev/409 handling: $(grep -c 409 src/adapters/nodered/client.ts) hits in client.ts"
+            echo "default deploy mode: $(grep DEFAULT_DEPLOY_MODE src/adapters/nodered/deploy.ts | head -1)"
+            echo "palette fetch: $(grep -n -A4 'async getNodeTypes' src/adapters/nodered/client.ts | tr '\n' ' ')"
             echo "credential refusal: $(grep -c 'credentials are not authored' src/server/tools/author/add-config-node.ts) hit(s)"
-            echo "/comms references: $(grep -c '/comms' src/adapters/nodered/comms.ts) hits"
-            echo "Chit references: $(grep -rli 'chit' src | wc -l)"
+            echo "/comms references: $(grep -c /comms src/adapters/nodered/comms.ts) hits"
+            echo "Chit references: $(grep -rli chit src | wc -l)"
           } | tee "$EVIDENCE_DIR/flow-otter-source.txt"
 
           env_spec='{"FLOW_SOURCE":"admin-api","NODE_RED_BASE_URL":"http://127.0.0.1:1880","ENVIRONMENT_NAME":"spike","READ_ONLY_MODE":"false","ENABLE_WRITE_TOOLS":"true","ENABLE_DEPLOY_TOOLS":"true"}'
@@ -520,21 +519,24 @@ jobs:
           git fetch -q --depth 1 https://github.com/fx/mcp-node-red.git "$MCP_NODE_RED_COMMIT"
           git checkout -q FETCH_HEAD
           echo "mcp-node-red commit: $(git rev-parse HEAD) license: $(jq -r .license package.json)"
+          npm ci --no-audit --no-fund >/tmp/mcp-node-red-install.log 2>&1
+          npm run build >/tmp/mcp-node-red-build.log 2>&1
 
           {
             echo "== mcp-node-red contract source inspection =="
-            echo "transport: $(grep -n 'Transport' src/server.ts | tr '\n' ' ')"
-            echo "Streamable HTTP references: $(grep -rli 'StreamableHTTP' src | wc -l)"
-            echo "rev in request schema: $(grep -c 'rev' src/schemas.ts) hits, in tools: $(grep -rln 'rev' src/tools | wc -l) files"
-            echo "create/update endpoints: $(grep -nE \"method: '(POST|PUT)'\" -B4 src/client.ts | grep -E \"baseUrl|method:\" | tr '\n' ' ')"
-            echo "Node-RED-Deployment-Type references: $(grep -rl 'Node-RED-Deployment-Type' src | wc -l)"
-            echo "/comms references: $(grep -rl '/comms' src | wc -l)"
-            echo "credentials guard references: $(grep -rli 'credential' src | wc -l)"
+            echo "transport: $(grep -n StdioServerTransport src/server.ts | tr '\n' ' ')"
+            echo "Streamable HTTP references: $(grep -rli StreamableHTTP src | wc -l)"
+            echo "rev references (response schema only): $(grep -rn rev src/schemas.ts src/tools | tr '\n' ' ')"
+            echo "create/update endpoints: $(grep -n 'baseUrl}/flow' src/client.ts | tr '\n' ' ')"
+            echo "Node-RED-Deployment-Type references: $(grep -rl Node-RED-Deployment-Type src | wc -l)"
+            echo "/comms references: $(grep -rl /comms src | wc -l)"
+            echo "credentials guard references: $(grep -rli credential src | wc -l)"
             echo "palette /nodes: $(grep -n -A8 'async getNodes' src/client.ts | tr '\n' ' ')"
-            echo "Chit references: $(grep -rli 'chit' src | wc -l)"
+            echo "Chit references: $(grep -rli chit src | wc -l)"
           } | tee "$EVIDENCE_DIR/mcp-node-red-source.txt"
 
-          node /tmp/probe-mcp.mjs '{"command":"npx","args":["-y","mcp-node-red@1.1.0"],"env":{"NODE_RED_URL":"http://127.0.0.1:1880"},"calls":[
+          rev_before="$(curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" | jq -r .rev)"
+          node /tmp/probe-mcp.mjs '{"command":"node","args":["/tmp/mcp-node-red/dist/index.js"],"env":{"NODE_RED_URL":"http://127.0.0.1:1880"},"calls":[
             {"name":"get_flows","limit":500},
             {"name":"get_nodes","limit":500},
             {"name":"validate_flow","args":{"flow":"{\"id\":\"v1\",\"label\":\"Bad type\",\"nodes\":[{\"id\":\"n1\",\"type\":\"totally-not-a-node\"}]}"},"limit":500},
@@ -542,7 +544,9 @@ jobs:
             {"name":"update_flow","args":{"flowId":"{{call:3.id}}","updates":"{\"label\":\"mcp-node-red probe renamed\",\"nodes\":[]}"},"limit":400}
           ]}' | tee "$EVIDENCE_DIR/mcp-node-red-probe.json"
 
-          echo "== final flows rev (last-writer-wins update succeeded without a rev) =="
+          rev_after="$(curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" | jq -r .rev)"
+          echo "mcp-node-red create+update succeeded without sending rev: $rev_before -> $rev_after"
+          echo "== final flows =="
           curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" | jq '{rev, count: (.flows | length)}'
 
       - name: Upload spike evidence
