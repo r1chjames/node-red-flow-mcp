@@ -1,0 +1,155 @@
+import { describe, expect, it } from "vitest";
+import type { NodeRedNode } from "../../src/nodered/types.js";
+import { computeBlastRadius } from "../../src/validate/blast.js";
+import type { DraftInput } from "../../src/validate/types.js";
+
+function makeDraft(flows: NodeRedNode[], touched: string[] = []): DraftInput {
+  return {
+    flows,
+    ops: [{ seq: 1, tool: "draft_patch", at: "2024-01-01T00:00:00.000Z", touched }],
+  };
+}
+
+const tab = (id: string, label?: string, extra: Partial<NodeRedNode> = {}): NodeRedNode => ({
+  id,
+  type: "tab",
+  ...(label !== undefined ? { label } : {}),
+  ...extra,
+});
+
+describe("computeBlastRadius", () => {
+  it("reports nodes scope for a touched ordinary node", () => {
+    const blast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(blast.touched_node_ids).toEqual(["n1"]);
+    expect(blast.touched_tab_ids).toEqual(["t1"]);
+    expect(blast.touched_tab_labels).toEqual(["Solar"]);
+    expect(blast.restart_scope).toBe("nodes");
+    expect(blast.protected_flow).toBe(false);
+  });
+
+  it("reports flows scope for a touched tab", () => {
+    const blast = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["t1"]));
+    expect(blast.touched_tab_ids).toEqual(["t1"]);
+    expect(blast.restart_scope).toBe("flows");
+  });
+
+  it("reports full scope for a touched config node in draft or base flows", () => {
+    const draft = makeDraft(
+      [tab("t1"), { id: "cfg1", type: "mqtt-broker", credentials: { user: "u" } }],
+      ["cfg1"],
+    );
+    const blast = computeBlastRadius(draft);
+    expect(blast.restart_scope).toBe("full");
+
+    const base: NodeRedNode[] = [
+      tab("t1"),
+      { id: "cfg1", type: "mqtt-broker", credentials: { user: "u" } },
+      { id: "n1", type: "function", z: "t1", func: "return msg;" },
+    ];
+    const fromBase = computeBlastRadius(
+      makeDraft([
+        tab("t1"),
+        { id: "cfg1", type: "mqtt-broker", credentials: { user: "u" } },
+        { id: "n1", type: "function", z: "t1", func: "return msg;" },
+      ]),
+      { base_flows: base, touched: ["cfg1"] },
+    );
+    expect(fromBase.restart_scope).toBe("full");
+  });
+
+  it("reports flows scope when a touched node's parent z changed", () => {
+    const base: NodeRedNode[] = [
+      tab("t1"),
+      tab("t2"),
+      { id: "n1", type: "function", z: "t1", func: "return msg;" },
+    ];
+    const draft = makeDraft(
+      [tab("t1"), tab("t2"), { id: "n1", type: "function", z: "t2", func: "return msg;" }],
+      ["n1"],
+    );
+    const blast = computeBlastRadius(draft, { base_flows: base });
+    expect(blast.restart_scope).toBe("flows");
+    expect(blast.touched_tab_ids).toContain("t2");
+  });
+
+  it("lists subflow instance fan-out and protected fan-out tabs", () => {
+    const draft = makeDraft(
+      [
+        tab("t1", "Solar"),
+        tab("t2", "Hot Water"),
+        { id: "sf1", type: "subflow", label: "Debounce" },
+        { id: "inst1", type: "subflow:sf1", z: "t1" },
+        { id: "inst2", type: "subflow:sf1", z: "t2" },
+      ],
+      ["sf1"],
+    );
+    const blast = computeBlastRadius(draft);
+    expect(blast.restart_scope).toBe("flows");
+    expect(blast.subflow_fanout).toHaveLength(1);
+    const fanout = blast.subflow_fanout[0];
+    expect(fanout.subflow_id).toBe("sf1");
+    expect(fanout.subflow_label).toBe("Debounce");
+    expect(fanout.instances.map((i) => i.id).sort()).toEqual(["inst1", "inst2"]);
+    expect(fanout.instances.find((i) => i.id === "inst2")?.tab_label).toBe("Hot Water");
+    expect(fanout.tabs.map((t) => t.id).sort()).toEqual(["t1", "t2"]);
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toContain("t2");
+  });
+
+  it("computes fan-out for the parent subflow def of a touched member", () => {
+    const draft = makeDraft(
+      [
+        tab("t1", "Solar"),
+        { id: "sf1", type: "subflow", label: "Debounce" },
+        { id: "inner", type: "function", z: "sf1", func: "return msg;" },
+        { id: "inst1", type: "subflow:sf1", z: "t1" },
+      ],
+      ["inner"],
+    );
+    const blast = computeBlastRadius(draft);
+    expect(blast.restart_scope).toBe("flows");
+    expect(blast.subflow_fanout.map((f) => f.subflow_id)).toEqual(["sf1"]);
+    expect(blast.subflow_fanout[0].instances.map((i) => i.id)).toEqual(["inst1"]);
+  });
+
+  it("flags protected tabs via tab.protected, options.protectedFlows and the heating heuristic", () => {
+    const flows: NodeRedNode[] = [
+      tab("t1", "Solar"),
+      tab("t2", "Heating circuit"),
+      tab("t3", "Other", { protected: true }),
+      { id: "n1", type: "function", z: "t1", func: "return msg;" },
+      { id: "n2", type: "function", z: "t2", func: "return msg;" },
+    ];
+    const heuristic = computeBlastRadius(makeDraft(flows, ["n1", "n2", "t3"]));
+    expect(heuristic.protected_flow).toBe(true);
+    expect(heuristic.protected_tabs.sort()).toEqual(["t2", "t3"]);
+
+    const byOption = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["t1"]), {
+      protectedFlows: { labels: ["Solar"] },
+    });
+    expect(byOption.protected_flow).toBe(true);
+    expect(byOption.protected_tabs).toEqual(["t1"]);
+
+    const iterable = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["t1"]), {
+      protectedFlows: new Set(["t1"]),
+    });
+    expect(iterable.protected_flow).toBe(true);
+  });
+
+  it("includes base_flows diff ids in touched_node_ids", () => {
+    const base: NodeRedNode[] = [
+      tab("t1"),
+      { id: "n1", type: "function", z: "t1", func: "return msg;" },
+      { id: "removed", type: "debug", z: "t1" },
+    ];
+    const draft = makeDraft([
+      tab("t1"),
+      { id: "n1", type: "function", z: "t1", func: "return msg;" },
+      { id: "added", type: "debug", z: "t1" },
+    ]);
+    const blast = computeBlastRadius(draft, { base_flows: base });
+    expect(blast.touched_node_ids).toEqual(["added", "removed"]);
+  });
+});
