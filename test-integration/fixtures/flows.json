@@ -69,6 +69,22 @@
     "wires": [[]]
   },
   {
+    "id": "mqtt_in_fixture",
+    "type": "mqtt in",
+    "z": "tab_integration",
+    "name": "Fixture MQTT in",
+    "topic": "fixture/topic",
+    "broker": "cfg_mqtt_fixture",
+    "wires": [[]]
+  },
+  {
+    "id": "sf_instance_fixture",
+    "type": "subflow:subflow_fixture",
+    "z": "tab_integration",
+    "name": "Fixture subflow instance",
+    "wires": []
+  },
+  {
     "id": "subflow_fixture",
     "type": "subflow",
     "name": "Fixture subflow",
@@ -78,5 +94,14 @@
     "env": [],
     "meta": {},
     "color": "#DDAA99"
+  },
+  {
+    "id": "sf_fn_fixture",
+    "type": "function",
+    "z": "subflow_fixture",
+    "name": "Fixture subflow helper",
+    "func": "return msg;",
+    "outputs": 1,
+    "wires": []
   }
 ]

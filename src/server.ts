@@ -8,6 +8,7 @@ import { z, type ZodRawShape } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
+import { registerAuthoringPrompts } from "./prompts/authoring.js";
 import { registerReadPrompts } from "./prompts/read.js";
 import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
 import { stopSharedDraftStore } from "./draft/store.js";
@@ -179,6 +180,7 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
     },
   };
   registerReadPrompts(server, identity.tier);
+  registerAuthoringPrompts(server, identity.tier);
   options.registerTools?.(registrar, context);
   // The SDK runtime keeps the permissive schema so tier refusal happens before zod
   // validation, but tools/list must advertise each tool's declared input schema.
