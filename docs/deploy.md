@@ -70,8 +70,10 @@ kubectl -n smart-home create secret generic node-red-mcp-clients \
 `settings.js` validates the static service user `mcp` against the **SHA-256 digest** of
 `NODERED_TOKEN`, not the token itself: the raw token is only mounted into the sidecar,
 while the digest lives in chart values. Compute it without writing the token to shell
-history or logs, then replace `mcpTokenSha256` in chart values (a placeholder in the
-reference chart):
+history or logs, then replace `nodeRed.adminAuth.mcpTokenSha256` (reference chart) /
+`node-red.mcpSidecar.settings.mcpTokenSha256` (production chart) before syncing.
+Changing the digest changes the pod `checksum/mcp-settings` annotation and rolls the
+pod automatically:
 
 ```sh
 printf '%s' "$NODERED_TOKEN" | sha256sum
@@ -120,9 +122,17 @@ kubectl -n personal run mcp-init-check --rm -i --restart=Never \
 
 Expect a JSON-RPC result with `serverInfo.name` and `protocolVersion`, not a 401.
 Then confirm the browser editor still loads through Traefik with the existing human
-`adminAuth` login, and that `kubectl -n smart-home get secret` shows `node-red-mcp` is
-not referenced by any container other than `node-red-mcp` (this is enforced by the chart
-template).
+`adminAuth` login. For the secret wiring, inspect the Deployment/Pod, not the Secret
+object itself (`get secret` only shows keys, not consumers):
+
+```sh
+kubectl -n smart-home get deploy node-red -o yaml
+kubectl -n smart-home describe pod -l app.kubernetes.io/name=node-red
+```
+
+Confirm `secretKeyRef` `node-red-mcp`/`NODERED_TOKEN` and the `node-red-mcp-clients`
+volume are wired into `node-red-mcp` only, not the `node-red` container or any other
+container in the pod.
 
 The dev pod has no `kubectl` or kubeconfig, so ArgoCD sync and in-cluster curl are run
 from a machine with cluster access.
@@ -140,8 +150,13 @@ Each row in `clients.json` is a bearer token accepted only on `/mcp`:
 
 Tokenless stdio defaults to `read`. A forbidden call returns
 `ERR_TIER_FORBIDDEN`. To rotate a client token, update `clients.json`, recreate
-`node-red-mcp-clients`, and restart the pod (or wait for the rollout) — no Node-RED
-admin token change is needed.
+`node-red-mcp-clients`, and roll the pod: bump
+`node-red.mcpSidecar.rollout.clientsChecksum` (changes the pod
+`checksum/mcp-clients` annotation) or run
+`kubectl -n smart-home rollout restart deploy/node-red` (the Secret mount is a
+`subPath`, so a Secret update alone does not restart the pod). No Node-RED admin token
+change is needed. Rotating the admin token also requires updating the digest value
+above so both the digest and the rollout change together.
 
 ## 5. Tailscale access
 
@@ -150,8 +165,13 @@ The NetworkPolicy permits port `3000` from:
 - pods in the `personal` namespace (`kubernetes.io/metadata.name: personal`), and
 - the Tailscale subnet-router/proxy pod in `infra` with labels
   `app.kubernetes.io/name=tailscale-subnet-router` and `app.kubernetes.io/instance=tailscale`.
-  Adjust `networkPolicy` (reference chart) / `mcpSidecar.networkPolicy` (production
-  chart) values if the Tailscale proxy labels change.
+  Adjust `networkPolicy` (reference chart) / `node-red.mcpSidecar.networkPolicy`
+  (production chart) values if the Tailscale proxy labels change.
+
+Existing in-cluster callers of Node-RED port 1880 keep working: the policy allows
+1880 from `personal` (Hermes) and `monitoring` (the Prometheus blackbox probe), plus
+the existing Traefik routes for humans/code-server. MCP port 3000 is never opened to
+those namespaces unless listed in `clientNamespaces`.
 
 The subnet router advertises `10.42.0.0/16` and `10.43.0.0/16`, so a tailnet client can
 reach `http://<node-red-mcp ClusterIP>:3000/mcp` (or the service DNS if it has cluster
@@ -167,7 +187,8 @@ DNS). MCP is never exposed through the public Traefik IngressRoute.
 - `settings.js` `adminAuth` remains enabled for humans; `tokens()` only adds the
   `mcp` service user. If the wrapper's `mcpTokenSha256` is still a placeholder,
   `tokens()` denies the service token and sidecar tool calls return an auth error; browser
-  login is unaffected.
+  login is unaffected, and the checksum annotation only rolls the pod when the digest
+  value changes. Set the real digest before syncing the production chart.
 - Audit records go to `/tmp/audit.jsonl` in this chart (pod-local). For durable audit,
   mount a writable volume owned by uid `10001` at a different path and set
   `AUDIT_LOG_PATH` accordingly. Never log tokens or raw credential arguments.
