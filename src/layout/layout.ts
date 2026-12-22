@@ -1,4 +1,4 @@
-import type { Draft } from "../draft/types.js";
+import { draftFlowInScope, type Draft } from "../draft/types.js";
 import type { NodeRedNode } from "../nodered/types.js";
 
 export const GRID = 20;
@@ -62,6 +62,7 @@ function collision(a: NodeRect, b: NodeRect): boolean {
 interface FlowGraph {
   kept: number[][];
   preds: number[][];
+  allPreds: number[][];
   rank: number[];
   layerPos: number[];
 }
@@ -113,8 +114,10 @@ function buildGraph(members: NodeRedNode[], indexById: Map<string, number>): Flo
   }
 
   const preds: number[][] = Array.from({ length: n }, () => []);
+  const allPreds: number[][] = Array.from({ length: n }, () => []);
   const indeg = new Array<number>(n).fill(0);
   for (let u = 0; u < n; u++) {
+    for (const v of adj[u]) allPreds[v].push(u);
     for (const v of kept[u]) {
       preds[v].push(u);
       indeg[v]++;
@@ -177,7 +180,7 @@ function buildGraph(members: NodeRedNode[], indexById: Map<string, number>): Flo
     }
   }
 
-  return { kept, preds, rank, layerPos: pos };
+  return { kept, preds, allPreds, rank, layerPos: pos };
 }
 
 function layoutFlow(
@@ -217,11 +220,32 @@ function layoutFlow(
   }
 
   const graph = buildGraph(members, indexById);
+  const groupById = new Map(groups.map((group) => [group.id, group]));
+  const groupHasGeometry = (group: NodeRedNode): boolean =>
+    isFiniteNumber(group.x) && isFiniteNumber(group.y) && isFiniteNumber(group.w) && isFiniteNumber(group.h);
+  const groupMemberIdsOf = (group: NodeRedNode): string[] =>
+    Array.isArray(group.nodes) ? group.nodes.filter((id): id is string => typeof id === "string") : [];
+  const memberTouchedDeep = (id: string, seenGroups: Set<string>): boolean => {
+    if (placedSet.has(id) || explicitTouched.has(id)) return true;
+    const nested = groupById.get(id);
+    if (!nested || seenGroups.has(id)) return false;
+    seenGroups.add(id);
+    return groupMemberIdsOf(nested).some((child) => memberTouchedDeep(child, seenGroups));
+  };
+  const shouldRecomputeGroup = (group: NodeRedNode): boolean =>
+    relayoutAll ||
+    explicitTouched.has(group.id) ||
+    !groupHasGeometry(group) ||
+    groupMemberIdsOf(group).some((id) => memberTouchedDeep(id, new Set<string>()));
+  const untouchedGroupRects = groups
+    .filter((group) => !shouldRecomputeGroup(group) && groupHasGeometry(group))
+    .map((group) => nodeRect(group));
 
   const placedRects: NodeRect[] = [];
-  const untouchedRects: NodeRect[] = members
-    .filter((node) => untouchedSet.has(node.id))
-    .map((node) => nodeRect(node));
+  const untouchedRects: NodeRect[] = [
+    ...members.filter((node) => untouchedSet.has(node.id)).map((node) => nodeRect(node)),
+    ...untouchedGroupRects,
+  ];
 
   const order: number[] = [];
   for (let i = 0; i < members.length; i++) if (touched[i]) order.push(i);
@@ -230,13 +254,15 @@ function layoutFlow(
     if (graph.layerPos[a] !== graph.layerPos[b]) return graph.layerPos[a] - graph.layerPos[b];
     return a - b;
   });
+  const processed = new Set<number>();
 
   for (const i of order) {
     const node = members[i];
     const rect = nodeRect(node);
     let x = LAYOUT_ORIGIN_X + graph.rank[i] * COLUMN_PITCH;
     let maxRight = -Infinity;
-    for (const p of graph.preds[i]) {
+    for (const p of graph.allPreds[i]) {
+      if (touched[p] && !processed.has(p)) continue;
       const predRect = nodeRect(members[p]);
       const right = predRect.x + predRect.w + GRID;
       if (right > maxRight) maxRight = right;
@@ -259,28 +285,38 @@ function layoutFlow(
     node.x = x;
     node.y = y;
     placedRects.push({ x, y, w: rect.w, h: rect.h });
+    processed.add(i);
   }
 
   for (const group of groups) {
-    const hasGeometry =
-      isFiniteNumber(group.x) &&
-      isFiniteNumber(group.y) &&
-      isFiniteNumber(group.w) &&
-      isFiniteNumber(group.h);
-    const groupMemberIds = Array.isArray(group.nodes)
-      ? group.nodes.filter((id): id is string => typeof id === "string")
-      : [];
-    const anyMemberTouched = groupMemberIds.some((id) => placedSet.has(id));
-    const shouldRecompute = relayoutAll || explicitTouched.has(group.id) || anyMemberTouched || !hasGeometry;
-    if (!shouldRecompute) continue;
+    if (!shouldRecomputeGroup(group)) continue;
 
     const rects: NodeRect[] = [];
-    for (const id of groupMemberIds) {
+    const seenGroups = new Set<string>();
+    const visit = (id: string): void => {
       const idx = indexById.get(id);
-      if (idx === undefined) continue;
-      rects.push(nodeRect(members[idx]));
+      if (idx !== undefined) {
+        rects.push(nodeRect(members[idx]));
+        return;
+      }
+      const nested = groupById.get(id);
+      if (!nested || seenGroups.has(id)) return;
+      seenGroups.add(id);
+      const before = rects.length;
+      for (const childId of groupMemberIdsOf(nested)) visit(childId);
+      if (rects.length === before && groupHasGeometry(nested)) rects.push(nodeRect(nested));
+    };
+    for (const id of groupMemberIdsOf(group)) visit(id);
+    if (rects.length === 0) {
+      if (!groupHasGeometry(group)) {
+        group.x = LAYOUT_ORIGIN_X;
+        group.y = LAYOUT_ORIGIN_Y;
+        group.w = ceilGrid(NODE_WIDTH + 2 * GROUP_PADDING);
+        group.h = ceilGrid(NODE_HEIGHT + 2 * GROUP_PADDING);
+        result.recomputed_group_ids.push(group.id);
+      }
+      continue;
     }
-    if (rects.length === 0) continue;
 
     let minX = Infinity;
     let minY = Infinity;
@@ -327,6 +363,39 @@ export function layoutFlows(flows: NodeRedNode[], options: LayoutOptions = {}): 
   return result;
 }
 
+function emptyLayoutResult(flows: NodeRedNode[]): LayoutResult {
+  return {
+    flows: structuredClone(flows),
+    placed_node_ids: [],
+    untouched_node_ids: [],
+    recomputed_group_ids: [],
+    processed_flow_ids: [],
+  };
+}
+
 export function layoutDraft(draft: Draft, options: LayoutOptions = {}): LayoutResult {
-  return layoutFlows(draft.flows, options);
+  if (options.flow_id !== undefined) {
+    if (!draftFlowInScope(draft, options.flow_id)) return emptyLayoutResult(draft.flows);
+    return layoutFlows(draft.flows, options);
+  }
+  if (draft.flow_ids === undefined || draft.flow_ids.length === 0) {
+    return layoutFlows(draft.flows, options);
+  }
+  let flows = draft.flows;
+  let combined: LayoutResult | undefined;
+  for (const flowId of new Set(draft.flow_ids)) {
+    if (!draftFlowInScope(draft, flowId)) continue;
+    const result = layoutFlows(flows, { ...options, flow_id: flowId });
+    flows = result.flows;
+    if (combined === undefined) {
+      combined = result;
+    } else {
+      combined.flows = result.flows;
+      combined.placed_node_ids.push(...result.placed_node_ids);
+      combined.untouched_node_ids.push(...result.untouched_node_ids);
+      combined.recomputed_group_ids.push(...result.recomputed_group_ids);
+      combined.processed_flow_ids.push(...result.processed_flow_ids);
+    }
+  }
+  return combined ?? emptyLayoutResult(draft.flows);
 }

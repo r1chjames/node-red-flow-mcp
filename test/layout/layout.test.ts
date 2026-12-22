@@ -348,4 +348,157 @@ describe("layoutFlows layout behavior", () => {
     expect(result.placed_node_ids).toContain("fresh");
     expect(nodeOf(draft.flows, "fresh").x).toBeUndefined();
   });
+
+  it("layoutDraft respects draft.flow_ids and explicit flow_id scope", () => {
+    const flows = [
+      flowTab("tab1"),
+      flowTab("tab2"),
+      makeNode("t1", "function", "tab1"),
+      makeNode("t2", "function", "tab2"),
+    ];
+    const draft: Draft = {
+      draft_id: "draft1",
+      owner: { client: "author", tier: "stage" },
+      base_rev: "rev1",
+      created_at: "2024-01-01T00:00:00.000Z",
+      expires_at: "2024-01-02T00:00:00.000Z",
+      flow_ids: ["tab1"],
+      flows,
+      seq: 0,
+      ops: [],
+      refs: {},
+    };
+    const before = JSON.stringify(draft);
+
+    const result = layoutDraft(draft);
+    expect(result.processed_flow_ids).toEqual(["tab1"]);
+    expectGrid(nodeOf(result.flows, "t1"));
+    expect(nodeOf(result.flows, "t2").x).toBeUndefined();
+    expect(result.placed_node_ids).toEqual(["t1"]);
+    expect(JSON.stringify(draft)).toBe(before);
+
+    const inScope = layoutDraft(draft, { flow_id: "tab1" });
+    expect(inScope.processed_flow_ids).toEqual(["tab1"]);
+    expectGrid(nodeOf(inScope.flows, "t1"));
+
+    const outOfScope = layoutDraft(draft, { flow_id: "tab2" });
+    expect(outOfScope.processed_flow_ids).toEqual([]);
+    expect(nodeOf(outOfScope.flows, "t2").x).toBeUndefined();
+    expect(outOfScope.flows).not.toBe(draft.flows);
+    expect(outOfScope.flows).toEqual(draft.flows);
+  });
+
+  it("places cycles after an untouched predecessor anchor without moving it", () => {
+    const tab = flowTab("tab1");
+    const c = makeNode("c", "function", "tab1", 800, 100);
+    const a = makeNode("a", "function", "tab1");
+    const b = makeNode("b", "function", "tab1");
+    connect(a, "b");
+    connect(b, "c");
+    connect(c, "a");
+    const flows = [tab, c, a, b];
+    const beforeC = JSON.stringify(c);
+
+    const result = layoutFlows(flows);
+    const placedA = nodeOf(result.flows, "a");
+    const placedB = nodeOf(result.flows, "b");
+    expect(JSON.stringify(nodeOf(result.flows, "c"))).toBe(beforeC);
+    expectGrid(placedA);
+    expectGrid(placedB);
+    expect(placedA.x as number).toBeGreaterThanOrEqual(800 + NODE_WIDTH + GRID);
+    expect(placedB.x as number).toBeGreaterThan(placedA.x as number);
+    expectNoOverlaps([placedA, placedB, nodeOf(result.flows, "c")]);
+    expect(result.untouched_node_ids).toContain("c");
+  });
+
+  it("avoids an untouched geometry-bearing empty group without recomputing it", () => {
+    const tab = flowTab("tab1");
+    const emptyGroup = makeNode("emptyGroup", "group", "tab1", 100, 100, 240, 120);
+    emptyGroup.nodes = [];
+    const fresh = makeNode("fresh", "debug", "tab1");
+    const flows = [tab, emptyGroup, fresh];
+    const beforeGroup = JSON.stringify(emptyGroup);
+
+    const result = layoutFlows(flows);
+    const placedFresh = nodeOf(result.flows, "fresh");
+    expectGrid(placedFresh);
+    expect(rectsOverlap(placedFresh, emptyGroup)).toBe(false);
+    expect(JSON.stringify(nodeOf(result.flows, "emptyGroup"))).toBe(beforeGroup);
+    expect(result.recomputed_group_ids).not.toContain("emptyGroup");
+  });
+
+  it("recomputes nested and coordless group geometry snapped to the grid", () => {
+    const tab = flowTab("tab1");
+    const a = makeNode("a", "inject", "tab1");
+    const b = makeNode("b", "debug", "tab1");
+    const inner = makeNode("inner", "group", "tab1");
+    inner.nodes = ["a"];
+    const outer = makeNode("outer", "group", "tab1");
+    outer.nodes = ["inner", "b"];
+    const lone = makeNode("lone", "group", "tab1");
+    lone.nodes = [];
+
+    const result = layoutFlows([tab, a, b, inner, outer, lone]);
+    expect(result.recomputed_group_ids).toEqual(expect.arrayContaining(["inner", "outer", "lone"]));
+    for (const id of ["inner", "outer", "lone"]) {
+      const group = nodeOf(result.flows, id);
+      for (const key of ["x", "y", "w", "h"]) {
+        expect(typeof group[key]).toBe("number");
+        expect(Number.isFinite(group[key] as number)).toBe(true);
+        expect((group[key] as number) % GRID).toBe(0);
+      }
+    }
+
+    const containsPadded = (group: NodeRedNode, memberId: string): void => {
+      const r = nodeRect(nodeOf(result.flows, memberId));
+      expect(group.x as number).toBeLessThanOrEqual(r.x - GROUP_PADDING);
+      expect(group.y as number).toBeLessThanOrEqual(r.y - GROUP_PADDING);
+      expect((group.x as number) + (group.w as number)).toBeGreaterThanOrEqual(r.x + r.w + GROUP_PADDING);
+      expect((group.y as number) + (group.h as number)).toBeGreaterThanOrEqual(r.y + r.h + GROUP_PADDING);
+    };
+    const innerNode = nodeOf(result.flows, "inner");
+    const outerNode = nodeOf(result.flows, "outer");
+    containsPadded(innerNode, "a");
+    containsPadded(outerNode, "a");
+    containsPadded(outerNode, "b");
+  });
+
+  it("lays out 30 nodes with mixed untouched coordinates and branched new nodes", () => {
+    const tab = flowTab("tab1");
+    const nodes: NodeRedNode[] = [];
+    for (let i = 0; i < 10; i++) {
+      nodes.push(makeNode(`n${i}`, "function", "tab1", 100 + (i % 3) * 220, 100 + Math.floor(i / 3) * 60));
+    }
+    for (let i = 10; i < 30; i++) nodes.push(makeNode(`n${i}`, "function", "tab1"));
+    connect(nodes[10], "n11", "n12", "n13");
+    connect(nodes[11], "n14", "n15");
+    connect(nodes[12], "n16");
+    connect(nodes[13], "n17", "n18");
+    connect(nodes[14], "n19");
+    connect(nodes[15], "n19");
+    connect(nodes[16], "n20");
+    connect(nodes[17], "n20");
+    connect(nodes[18], "n20");
+    connect(nodes[19], "n21", "n22");
+    connect(nodes[20], "n23");
+    connect(nodes[21], "n24");
+    connect(nodes[22], "n25");
+    connect(nodes[23], "n26");
+    connect(nodes[24], "n27");
+    connect(nodes[25], "n28");
+    connect(nodes[26], "n29");
+    const flows = [tab, ...nodes];
+    const before = new Map(nodes.slice(0, 10).map((node) => [node.id, JSON.stringify(node)]));
+
+    const result = layoutFlows(flows);
+    const all = membersOf(result.flows, "tab1");
+    expect(all).toHaveLength(30);
+    for (const node of all) expectGrid(node);
+    expectNoOverlaps(all);
+    expect(result.placed_node_ids).toHaveLength(20);
+    expect(result.untouched_node_ids).toHaveLength(10);
+    for (let i = 0; i < 10; i++) {
+      expect(JSON.stringify(nodeOf(result.flows, `n${i}`))).toBe(before.get(`n${i}`));
+    }
+  });
 });
