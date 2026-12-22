@@ -137,7 +137,12 @@ describe("palette tool registration", () => {
     expect(names).toContain("list_node_types");
     expect(names).toContain("get_node_schema");
     expect(names).toContain("list_flows");
-    for (const tool of listed.tools) expect(registry.tierOf(tool.name)).toBe("read");
+    // Every read-tier tool stays read; staged draft tools are registered at stage tier.
+    for (const tool of listed.tools.filter((candidate) => !candidate.name.startsWith("draft_"))) {
+      expect(registry.tierOf(tool.name)).toBe("read");
+    }
+    expect(registry.tierOf("draft_begin")).toBe("stage");
+    expect(registry.tierOf("draft_discard")).toBe("stage");
 
     const listTool = listed.tools.find((tool) => tool.name === "list_node_types");
     const listSchema = listTool?.inputSchema as {
