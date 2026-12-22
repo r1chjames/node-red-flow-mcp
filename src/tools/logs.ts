@@ -4,23 +4,71 @@ import { UpstreamError } from "../nodered/client.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { invoke, readTool } from "./inspect.js";
 
-const LIMIT = 200;
+const DEFAULT_LIMIT = 200;
+const MAX_LIMIT = 1000;
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const DEFAULT_SINCE = "15m";
 const DURATION_UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
+
+function invalidSince(raw: string): McpError {
+  return new McpError("ERR_SCHEMA_VALIDATION", `Invalid since value "${raw}"`, { since: raw });
+}
 
 function parseSince(raw: string, nowMs: number): number {
   const trimmed = raw.trim();
   const relative = /^(\d+(?:\.\d+)?)(ms|s|m|h|d)$/.exec(trimmed);
-  if (relative) return nowMs - Number(relative[1]) * DURATION_UNITS[relative[2]];
+  if (relative) {
+    const durationMs = Math.floor(Number(relative[1]) * DURATION_UNITS[relative[2]]);
+    if (!Number.isFinite(durationMs) || durationMs <= 0) throw invalidSince(raw);
+    const start = nowMs - durationMs;
+    if (!Number.isFinite(start) || start <= 0) throw invalidSince(raw);
+    return start;
+  }
   if (/^\d+$/.test(trimmed)) {
     const value = Number(trimmed);
+    if (!Number.isFinite(value) || value <= 0) throw invalidSince(raw);
     return value < 1e12 ? value * 1000 : value;
   }
+  if (trimmed.startsWith("-")) throw invalidSince(raw);
   const parsed = Date.parse(trimmed);
-  if (Number.isNaN(parsed)) {
-    throw new McpError("ERR_SCHEMA_VALIDATION", `Invalid since value "${raw}"`, { since: raw });
-  }
+  if (!Number.isFinite(parsed) || parsed <= 0) throw invalidSince(raw);
   return parsed;
+}
+
+async function readBoundedBody(response: Response, path: string): Promise<string> {
+  const declared = Number(response.headers.get("content-length") ?? "");
+  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+    throw new UpstreamError(`Loki response body exceeds ${MAX_BODY_BYTES} bytes`, {
+      status: response.status,
+      method: "GET",
+      path,
+    });
+  }
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_BODY_BYTES) {
+      await reader.cancel().catch(() => undefined);
+      throw new UpstreamError(`Loki response body exceeds ${MAX_BODY_BYTES} bytes`, {
+        status: response.status,
+        method: "GET",
+        path,
+      });
+    }
+    chunks.push(value);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(combined);
 }
 
 function truncate(text: string, max: number): string {
@@ -43,7 +91,7 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
   readTool(
     registrar,
     "get_logs",
-    'Query Loki logs with a LogQL selector (defaults {namespace="smart-home", app="node-red"}). since accepts a duration like 5m, 1h, 1d (default 15m), an ISO-8601 timestamp, or epoch ms/seconds. Optional grep filters log lines by case-insensitive literal substring. Returns up to 200 lines oldest-first.',
+    'Query Loki logs with a LogQL selector (defaults {namespace="smart-home", app="node-red"}). since accepts a duration like 5m, 1h, 1d (default 15m), an ISO-8601 timestamp, or epoch ms/seconds. Optional grep filters the fetched window of the newest limit lines (default 200, max 1000) by case-insensitive literal substring. Returns lines oldest-first.',
     {
       since: z
         .string()
@@ -54,7 +102,16 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
         .string()
         .min(1)
         .optional()
-        .describe("case-insensitive literal substring filter applied to log lines"),
+        .describe(
+          "case-insensitive literal substring filter applied to the fetched window of the newest limit lines (default 200)",
+        ),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(MAX_LIMIT)
+        .optional()
+        .describe(`max lines to fetch from Loki (1-${MAX_LIMIT}; default ${DEFAULT_LIMIT})`),
     },
     (args) =>
       invoke(async () => {
@@ -73,20 +130,21 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
           });
         }
         const endMs = nowMs;
+        const limit = args.limit ?? DEFAULT_LIMIT;
 
         const path = "/loki/api/v1/query_range";
         const url = new URL(`${baseUrl.replace(/\/+$/, "")}${path}`);
         url.searchParams.set("query", selector);
         url.searchParams.set("start", `${startMs}000000`);
         url.searchParams.set("end", `${endMs}000000`);
-        url.searchParams.set("limit", String(LIMIT));
+        url.searchParams.set("limit", String(limit));
         url.searchParams.set("direction", "backward");
 
         const headers: Record<string, string> = { Accept: "application/json" };
         if (token) headers.Authorization = `Bearer ${token}`;
 
         const response = await fetch(url, { headers, signal: AbortSignal.timeout(10_000) });
-        const text = await response.text();
+        const text = await readBoundedBody(response, path);
         if (!response.ok) {
           const hint =
             response.status === 401 || response.status === 403
@@ -190,9 +248,17 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
               });
             }
             const ns = BigInt(pair[0]);
+            const date = new Date(Number(ns / 1_000_000n));
+            if (Number.isNaN(date.getTime())) {
+              throw new UpstreamError("Loki stream values are malformed", {
+                status: response.status,
+                method: "GET",
+                path,
+              });
+            }
             entries.push({
               ns,
-              timestamp: new Date(Number(ns / 1_000_000n)).toISOString(),
+              timestamp: date.toISOString(),
               line: pair[1],
               labels,
             });
@@ -201,12 +267,15 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
 
         entries.sort((a, b) => (a.ns < b.ns ? -1 : a.ns > b.ns ? 1 : 0));
 
+        // shortcut: grep filters only the newest `limit` lines fetched from Loki, so older
+        // matches in the window are not seen; upgrade to a server-side LogQL line filter or a
+        // full-window scan when callers need exhaustive matching.
         const needle = args.grep?.toLowerCase();
         const filtered =
           needle !== undefined
             ? entries.filter((entry) => entry.line.toLowerCase().includes(needle))
             : entries;
-        const lines = filtered.slice(0, LIMIT).map((entry) => ({
+        const lines = filtered.slice(0, limit).map((entry) => ({
           timestamp: entry.timestamp,
           line: entry.line,
           labels: entry.labels,
@@ -216,7 +285,7 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
           query: selector,
           since: new Date(startMs).toISOString(),
           until: new Date(endMs).toISOString(),
-          limit: LIMIT,
+          limit,
           ...(args.grep !== undefined ? { grep: args.grep } : {}),
           count: lines.length,
           lines,

@@ -102,7 +102,7 @@ function queryOf(path: string): URL {
 }
 
 describe("get_logs registration and schema", () => {
-  it("registers get_logs at read tier with optional since/grep string inputs", async () => {
+  it("registers get_logs at read tier with optional since/grep/limit inputs", async () => {
     const { client, registry } = await connect(() => ({ body: streamsFixture }));
 
     const listed = await client.listTools();
@@ -116,9 +116,10 @@ describe("get_logs registration and schema", () => {
       required?: string[];
     };
     expect(schema.type).toBe("object");
-    expect(Object.keys(schema.properties).sort()).toEqual(["grep", "since"]);
+    expect(Object.keys(schema.properties).sort()).toEqual(["grep", "limit", "since"]);
     expect(schema.properties.since).toMatchObject({ type: "string" });
     expect(schema.properties.grep).toMatchObject({ type: "string" });
+    expect(schema.properties.limit).toMatchObject({ type: "integer" });
     expect(schema.required).toBeUndefined();
 
     process.env.LOKI_URL = mock?.baseUrl ?? "";
@@ -136,6 +137,7 @@ describe("get_logs query parameters", () => {
     const result = await callTool(client, "get_logs");
     expect(result.isError).toBe(false);
     expect(result.json.count).toBe(2);
+    expect(result.json.limit).toBe(200);
     const lines = result.json.lines as Array<Record<string, unknown>>;
     expect(lines.map((entry) => entry.line)).toEqual(["pump ok", "tank cold"]);
     expect(lines[0].timestamp).toBe(new Date(1_700_000_001_000).toISOString());
@@ -160,6 +162,47 @@ describe("get_logs query parameters", () => {
     const second = await callTool(client, "get_logs");
     expect(second.isError).toBe(false);
     expect(mock?.requests[1]?.headers.authorization).toBeUndefined();
+  });
+
+  it("sends limit, slices oldest lines to limit, and rejects out-of-range limits", async () => {
+    const fixture = {
+      status: "success",
+      data: {
+        resultType: "streams",
+        result: [
+          {
+            stream: { namespace: "smart-home", app: "node-red" },
+            values: [
+              ["1700000003000000000", "c"],
+              ["1700000001000000000", "a"],
+              ["1700000002000000000", "b"],
+            ],
+          },
+        ],
+      },
+    };
+    const { client } = await connect(() => ({ body: fixture }));
+    process.env.LOKI_URL = mock?.baseUrl ?? "";
+
+    let result = await callTool(client, "get_logs", { limit: 5 });
+    expect(result.isError).toBe(false);
+    expect(result.json.limit).toBe(5);
+    expect(queryOf(mock?.requests[0]?.path ?? "").searchParams.get("limit")).toBe("5");
+
+    result = await callTool(client, "get_logs", { limit: 2 });
+    expect(result.isError).toBe(false);
+    expect(result.json.limit).toBe(2);
+    expect(result.json.count).toBe(2);
+    expect(queryOf(mock?.requests[1]?.path ?? "").searchParams.get("limit")).toBe("2");
+    const lines = result.json.lines as Array<Record<string, unknown>>;
+    expect(lines.map((entry) => entry.line)).toEqual(["a", "b"]);
+
+    for (const limit of [0, 1001]) {
+      result = await callTool(client, "get_logs", { limit });
+      expect(result.isError).toBe(true);
+      expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+    expect(mock?.requests).toHaveLength(2);
   });
 });
 
@@ -192,9 +235,22 @@ describe("get_logs since inputs", () => {
     url = queryOf(mock?.requests[3]?.path ?? "");
     expect(url.searchParams.get("start")).toBe("1700000000000000000");
 
-    result = await callTool(client, "get_logs", { since: "banana" });
-    expect(result.isError).toBe(true);
-    expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    result = await callTool(client, "get_logs", { since: "1.5ms" });
+    expect(result.isError).toBe(false);
+    url = queryOf(mock?.requests[4]?.path ?? "");
+    const fractionalStart = url.searchParams.get("start") ?? "";
+    const fractionalEnd = url.searchParams.get("end") ?? "";
+    expect(fractionalStart).toMatch(/^\d+$/);
+    expect(fractionalEnd).toMatch(/^\d+$/);
+    expect(BigInt(fractionalEnd) - BigInt(fractionalStart)).toBe(1_000_000n);
+
+    const requestCountBeforeInvalid = mock?.requests.length ?? 0;
+    for (const since of ["banana", "-2024", "-1000", "0", "-0.5", "0s", "-1.5m", "0.1ms"]) {
+      result = await callTool(client, "get_logs", { since });
+      expect(result.isError).toBe(true);
+      expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+    expect(mock?.requests).toHaveLength(requestCountBeforeInvalid);
 
     result = await callTool(client, "get_logs", {
       since: new Date(Date.now() + 3_600_000).toISOString(),
@@ -344,6 +400,43 @@ describe("get_logs configuration and errors", () => {
     reply = { status: 200, body: { status: "success", data: { resultType: "matrix", result: [] } } };
     result = await callTool(client, "get_logs");
     expect(result.isError).toBe(true);
+  });
+
+  it("rejects out-of-range nanosecond timestamps as upstream errors", async () => {
+    const { client } = await connect(() => ({
+      body: {
+        status: "success",
+        data: {
+          resultType: "streams",
+          result: [
+            {
+              stream: { namespace: "smart-home", app: "node-red" },
+              values: [["999999999999999999999999", "huge"]],
+            },
+          ],
+        },
+      },
+    }));
+    process.env.LOKI_URL = mock?.baseUrl ?? "";
+
+    const result = await callTool(client, "get_logs");
+    expect(result.isError).toBe(true);
+    expect(result.json.upstream).toBe(true);
+    expect(result.json.method).toBe("GET");
+    expect(result.json.path).toBe("/loki/api/v1/query_range");
+  });
+
+  it("rejects oversized response bodies as upstream errors", async () => {
+    const { client } = await connect(() => ({
+      status: 200,
+      body: "x".repeat(5 * 1024 * 1024 + 1),
+    }));
+    process.env.LOKI_URL = mock?.baseUrl ?? "";
+
+    const result = await callTool(client, "get_logs");
+    expect(result.isError).toBe(true);
+    expect(result.json.upstream).toBe(true);
+    expect(String(result.json.message)).toContain("exceeds");
   });
 });
 
