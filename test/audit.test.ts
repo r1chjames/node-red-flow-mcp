@@ -1,5 +1,14 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -77,7 +86,7 @@ describe("AuditLog", () => {
     }
   });
 
-  it("rotates to a single .1 generation when the max size is exceeded", () => {
+  it("rotates to numbered generations when the max size is exceeded", () => {
     dir = mkdtempSync(join(tmpdir(), "audit-test-"));
     const path = join(dir, "audit.jsonl");
     const log = new AuditLog(path, 400);
@@ -142,14 +151,52 @@ describe("AuditLog", () => {
     }
   });
 
-  it("creates missing parent directories", () => {
+  it("creates missing parent directories with 0700 and the audit file with 0600", () => {
     dir = mkdtempSync(join(tmpdir(), "audit-test-"));
-    const path = join(dir, "nested", "deeper", "audit.jsonl");
+    const logs = join(dir, "nested", "deeper");
+    const path = join(logs, "audit.jsonl");
     const log = new AuditLog(path);
 
     log.record({ caller: "mcp", tier: "read-only", tool: "get_flow", args: {}, outcome: "ok" });
 
     expect(existsSync(path)).toBe(true);
     expect(readFileSync(path, "utf8").trimEnd().split("\n")).toHaveLength(1);
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(logs).mode & 0o777).toBe(0o700);
+  });
+
+  it("refuses an audit path that is a symlink without touching its target", () => {
+    dir = mkdtempSync(join(tmpdir(), "audit-test-"));
+    const victim = join(dir, "victim.txt");
+    writeFileSync(victim, "untouched");
+    const path = join(dir, "audit.jsonl");
+    symlinkSync(victim, path);
+    const log = new AuditLog(path);
+
+    expect(() =>
+      log.record({ caller: "mcp", tier: "read", tool: "get_flow", args: {}, outcome: "ok" }),
+    ).toThrow(/symlink/);
+    expect(readFileSync(victim, "utf8")).toBe("untouched");
+  });
+
+  it("shifts numbered generations on rotation, keeping older files and dropping only past the cap", () => {
+    dir = mkdtempSync(join(tmpdir(), "audit-test-"));
+    const path = join(dir, "audit.jsonl");
+    const log = new AuditLog(path, 300, 2);
+
+    for (let i = 0; i < 12; i += 1) {
+      log.record({ caller: "c", tier: "t", tool: `tool${i}`, args: { n: i }, outcome: "ok" });
+    }
+
+    expect(existsSync(`${path}.1`)).toBe(true);
+    expect(existsSync(`${path}.2`)).toBe(true);
+    expect(existsSync(`${path}.3`)).toBe(false);
+
+    const newestRotated = readFileSync(`${path}.1`, "utf8");
+    const olderRotated = readFileSync(`${path}.2`, "utf8");
+    expect(newestRotated).not.toContain("tool11");
+    const newestTool = Number(/"tool":"tool(\d+)"/.exec(newestRotated)?.[1] ?? -1);
+    const olderTool = Number(/"tool":"tool(\d+)"/.exec(olderRotated)?.[1] ?? -1);
+    expect(newestTool).toBeGreaterThan(olderTool);
   });
 });

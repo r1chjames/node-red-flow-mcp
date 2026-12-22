@@ -4,7 +4,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import type { ZodRawShape } from "zod";
+import { z, type ZodRawShape } from "zod";
 import { AuditLog } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { registerReadPrompts } from "./prompts/read.js";
@@ -14,6 +14,8 @@ const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url),
   name: string;
   version: string;
 };
+
+export const ERR_SCHEMA_VALIDATION = "ERR_SCHEMA_VALIDATION";
 
 export const SERVER_NAME = pkg.name;
 export const SERVER_VERSION = pkg.version;
@@ -26,11 +28,15 @@ export interface ServerContext {
   registry: ToolRegistry;
 }
 
+export interface ToolRegistrar {
+  registerTool(definition: TieredToolDefinition): void;
+}
+
 export interface CreateMcpServerOptions {
   identity?: ClientIdentity;
   audit?: AuditLog;
   registry?: ToolRegistry;
-  registerTools?: (server: McpServer, context: ServerContext) => void;
+  registerTools?: (registrar: ToolRegistrar, context: ServerContext) => void;
 }
 
 export interface TieredToolDefinition {
@@ -60,41 +66,66 @@ function resultOutcome(result: CallToolResult): string {
   return "error";
 }
 
-export function registerTieredTool(
+function errorResult(payload: Record<string, unknown>): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
+}
+
+function registerTieredTool(
   server: McpServer,
   context: ServerContext,
   definition: TieredToolDefinition,
 ): void {
   context.registry.register(definition.name, definition.tier);
+  const validate = definition.inputSchema ? z.object(definition.inputSchema) : undefined;
+  // The SDK parses declared input schemas before invoking the callback, which would
+  // turn a forbidden caller's malformed args into a schema error instead of a tier
+  // refusal. Register permissively and enforce tier, audit and zod validation here.
+  const permissiveSchema = z.object({}).passthrough();
   const run = async (rawArgs: unknown): Promise<CallToolResult> => {
     const args = (rawArgs ?? {}) as Record<string, unknown>;
     let outcome = "error";
+    let result: CallToolResult | undefined;
+    let thrown: unknown;
+    let didThrow = false;
+
     try {
       context.registry.require(definition.name, context.identity.tier);
-      const result = await definition.handler(args, context);
-      outcome = resultOutcome(result);
-      return result;
+      if (validate) {
+        const parsed = validate.safeParse(args);
+        if (!parsed.success) {
+          outcome = ERR_SCHEMA_VALIDATION;
+          result = errorResult({
+            code: ERR_SCHEMA_VALIDATION,
+            tool: definition.name,
+            message: `invalid arguments for tool "${definition.name}"`,
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
+          });
+        } else {
+          result = await definition.handler(parsed.data, context);
+          outcome = resultOutcome(result);
+        }
+      } else {
+        result = await definition.handler(args, context);
+        outcome = resultOutcome(result);
+      }
     } catch (err) {
       if (err instanceof TierForbiddenError) {
         outcome = ERR_TIER_FORBIDDEN;
-        return {
-          isError: true,
-          content: [
-            {
-              type: "text",
-              text: JSON.stringify({
-                code: ERR_TIER_FORBIDDEN,
-                tool: err.tool,
-                required_tier: err.required,
-                caller_tier: err.callerTier,
-                message: err.message,
-              }),
-            },
-          ],
-        };
+        result = errorResult({
+          code: ERR_TIER_FORBIDDEN,
+          tool: err.tool,
+          required_tier: err.required,
+          caller_tier: err.callerTier,
+          message: err.message,
+        });
+      } else {
+        didThrow = true;
+        thrown = err;
       }
-      throw err;
-    } finally {
+    }
+
+    let auditFailure: unknown;
+    try {
       context.audit.record({
         caller: context.identity.client,
         tier: context.identity.tier,
@@ -102,13 +133,24 @@ export function registerTieredTool(
         args,
         outcome,
       });
+    } catch (err) {
+      auditFailure = err;
     }
+
+    if (didThrow) throw thrown;
+    if (result === undefined) {
+      throw new Error(`tool "${definition.name}" produced no result`);
+    }
+    if (auditFailure !== undefined && !result.isError) {
+      const message = auditFailure instanceof Error ? auditFailure.message : String(auditFailure);
+      return { isError: true, content: [{ type: "text", text: `audit log write failed: ${message}` }] };
+    }
+    return result;
   };
-  const { inputSchema } = definition;
   server.registerTool(
     definition.name,
-    { description: definition.description, ...(inputSchema ? { inputSchema } : {}) },
-    inputSchema ? run : () => run({}),
+    { description: definition.description, inputSchema: permissiveSchema },
+    run,
   );
 }
 
@@ -118,8 +160,11 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
   const registry = options.registry ?? new ToolRegistry();
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   const context: ServerContext = { identity, audit, registry };
+  const registrar: ToolRegistrar = {
+    registerTool: (definition) => registerTieredTool(server, context, definition),
+  };
   registerReadPrompts(server, identity.tier);
-  options.registerTools?.(server, context);
+  options.registerTools?.(registrar, context);
   return server;
 }
 

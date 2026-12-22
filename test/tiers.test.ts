@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -11,9 +11,9 @@ import { AuditLog, hashArgs } from "../src/audit.js";
 import { READ_PROMPTS } from "../src/prompts/read.js";
 import {
   createMcpServer,
-  registerTieredTool,
+  ERR_SCHEMA_VALIDATION,
   type CreateMcpServerOptions,
-  type ServerContext,
+  type ToolRegistrar,
 } from "../src/server.js";
 import {
   ERR_TIER_FORBIDDEN,
@@ -42,25 +42,28 @@ async function connect(options?: CreateMcpServerOptions): Promise<Connection> {
   return connection;
 }
 
-function textOf(result: CallToolResult): string {
-  const item = result.content.find((entry) => entry.type === "text");
+type ToolResult = Awaited<ReturnType<Client["callTool"]>>;
+
+// The SDK types callTool as CallToolResult | a task result; our tools always answer CallToolResult.
+function textOf(result: ToolResult): string {
+  const item = (result as CallToolResult).content.find((entry) => entry.type === "text");
   if (!item || item.type !== "text") throw new Error("expected text content");
   return item.text;
 }
 
-function jsonOf(result: CallToolResult): Record<string, unknown> {
+function jsonOf(result: ToolResult): Record<string, unknown> {
   return JSON.parse(textOf(result)) as Record<string, unknown>;
 }
 
-function registerTools(server: McpServer, context: ServerContext): void {
-  registerTieredTool(server, context, {
+function registerTools(registrar: ToolRegistrar): void {
+  registrar.registerTool({
     name: "fake_stage",
     description: "fake stage tool",
     tier: "stage",
     inputSchema: { flow_id: z.string() },
     handler: () => ({ content: [{ type: "text", text: "staged" }] }),
   });
-  registerTieredTool(server, context, {
+  registrar.registerTool({
     name: "fake_read_secret",
     description: "fake read tool with a secret argument",
     tier: "read",
@@ -213,6 +216,65 @@ describe("tiers", () => {
       outcome: ERR_TIER_FORBIDDEN,
     });
     expect(record.args_sha256).toBe(hashArgs({ flow_id: "tab_1" }));
+  });
+
+  it("denies a forbidden tier before schema validation and audits the refusal", async () => {
+    const auditPath = join(tmp, "audit.jsonl");
+    const { client } = await connect({
+      identity: { client: "reader", tier: "read" },
+      audit: new AuditLog(auditPath),
+      registerTools,
+    });
+
+    const result = await client.callTool({ name: "fake_stage", arguments: { flow_id: 123 } });
+    expect(result.isError).toBe(true);
+    expect(jsonOf(result)).toMatchObject({
+      code: ERR_TIER_FORBIDDEN,
+      tool: "fake_stage",
+      required_tier: "stage",
+      caller_tier: "read",
+    });
+
+    const records = readAuditLines(auditPath);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({
+      caller: "reader",
+      tier: "read",
+      tool: "fake_stage",
+      outcome: ERR_TIER_FORBIDDEN,
+    });
+    expect(records[0].args_sha256).toBe(hashArgs({ flow_id: 123 }));
+  });
+
+  it("validates tool arguments with zod after the tier gate and audits schema failures", async () => {
+    const auditPath = join(tmp, "audit.jsonl");
+    const { client } = await connect({
+      identity: { client: "stager", tier: "stage" },
+      audit: new AuditLog(auditPath),
+      registerTools,
+    });
+
+    const result = await client.callTool({ name: "fake_stage", arguments: { flow_id: 123 } });
+    expect(result.isError).toBe(true);
+    expect(jsonOf(result)).toMatchObject({ code: ERR_SCHEMA_VALIDATION, tool: "fake_stage" });
+
+    const records = readAuditLines(auditPath);
+    expect(records).toHaveLength(1);
+    expect(records[0]).toMatchObject({ tool: "fake_stage", outcome: ERR_SCHEMA_VALIDATION });
+  });
+
+  it("surfaces an audit write failure without crashing an otherwise successful call", async () => {
+    const blocker = join(tmp, "not-a-directory");
+    writeFileSync(blocker, "x");
+    const { client } = await connect({
+      identity: { client: "stager", tier: "stage" },
+      audit: new AuditLog(join(blocker, "audit.jsonl")),
+      registerTools,
+    });
+
+    const result = await client.callTool({ name: "fake_stage", arguments: { flow_id: "tab_1" } });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain("audit log write failed");
   });
 
   it("allows a stage tool to a stage-tier client, audits ok, and never stores secrets", async () => {
