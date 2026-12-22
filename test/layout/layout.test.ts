@@ -505,6 +505,27 @@ describe("layoutFlows layout behavior", () => {
     expect(rectsOverlap(loneNode, outerNode)).toBe(false);
   });
 
+  it("defers a parent group until its coordless empty child group has geometry", () => {
+    const tab = flowTab("tab1");
+    const b = makeNode("b", "debug", "tab1");
+    const inner = makeNode("inner", "group", "tab1");
+    inner.nodes = [];
+    const outer = makeNode("outer", "group", "tab1");
+    outer.nodes = ["inner", "b"];
+
+    const result = layoutFlows([tab, b, inner, outer]);
+    const outerNode = nodeOf(result.flows, "outer");
+    const innerNode = nodeOf(result.flows, "inner");
+    expect(outerNode.x as number).toBeLessThanOrEqual((innerNode.x as number) - GROUP_PADDING);
+    expect(outerNode.y as number).toBeLessThanOrEqual((innerNode.y as number) - GROUP_PADDING);
+    expect((outerNode.x as number) + (outerNode.w as number)).toBeGreaterThanOrEqual(
+      (innerNode.x as number) + (innerNode.w as number) + GROUP_PADDING,
+    );
+    expect((outerNode.y as number) + (outerNode.h as number)).toBeGreaterThanOrEqual(
+      (innerNode.y as number) + (innerNode.h as number) + GROUP_PADDING,
+    );
+  });
+
   it("lays out 30 nodes with mixed untouched coordinates and branched new nodes", () => {
     const tab = flowTab("tab1");
     const nodes: NodeRedNode[] = [];
