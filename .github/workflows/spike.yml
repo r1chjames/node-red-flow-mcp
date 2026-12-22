@@ -1,0 +1,553 @@
+name: Spike — Node-RED throwaway evidence
+
+# Throwaway spike workflow for #6 (build-vs-fork ADR). Not part of the required gate:
+# ci.yml stays unit-test only, integration.yml owns the real container suite (#14).
+# Runs the pinned Node-RED 5.0.10-debian image on the runner, captures `GET /nodes`
+# in both formats, parses the palette schema from the HTML, and exercises
+# jp5lab/flow-otter and fx/mcp-node-red over stdio against the same container.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [chore/issue-6-spike-adr]
+
+jobs:
+  spike:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      node-red:
+        image: nodered/node-red:5.0.10-debian
+        ports:
+          - 1880:1880
+    env:
+      NR_URL: http://127.0.0.1:1880
+      EVIDENCE_DIR: ${{ github.workspace }}/spike-evidence
+    steps:
+      # Plain git clone: this repo uses the sha256 object format, which actions/checkout
+      # v4 assumes is sha1 (same reason ci.yml clones by hand).
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install repo dependencies (TypeScript parser for palette HTML)
+        run: npm ci
+      - name: Prepare evidence directory
+        run: mkdir -p "$EVIDENCE_DIR"
+
+      - name: Wait for Node-RED
+        run: |
+          set -eu
+          for i in $(seq 1 90); do
+            if curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" >/dev/null 2>&1; then
+              echo "Node-RED ready after ${i}s"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Node-RED did not become ready" >&2
+          exit 1
+
+      - name: Load representative flow and probe Admin API
+        run: |
+          set -eu
+          echo "== runtime =="
+          curl -fsS "$NR_URL/settings" | jq '{version, nodeVersion: .version}' | tee "$EVIDENCE_DIR/settings-version.json"
+
+          cat > /tmp/spike-flow.json <<'EOF'
+          [
+            {
+              "id": "spike_tab_1",
+              "type": "tab",
+              "label": "Spike Flow",
+              "disabled": false,
+              "info": "Spike fixture: config + dynamic switch + function + subflow"
+            },
+            {
+              "id": "spike_mqtt_cfg",
+              "type": "mqtt-broker",
+              "name": "Spike Broker",
+              "broker": "localhost",
+              "port": 1883,
+              "clientid": "spike-probe",
+              "autoConnect": true,
+              "usetls": false,
+              "protocolVersion": "4",
+              "keepalive": "60",
+              "cleansession": true
+            },
+            {
+              "id": "spike_inject",
+              "type": "inject",
+              "z": "spike_tab_1",
+              "name": "Spike input",
+              "props": [{ "p": "payload" }],
+              "repeat": "",
+              "crontab": "",
+              "once": false,
+              "onceDelay": 0.1,
+              "topic": "",
+              "payload": "42",
+              "payloadType": "num",
+              "x": 140,
+              "y": 120,
+              "wires": [["spike_switch"]]
+            },
+            {
+              "id": "spike_switch",
+              "type": "switch",
+              "z": "spike_tab_1",
+              "name": "Route by level",
+              "property": "payload",
+              "propertyType": "msg",
+              "rules": [
+                { "t": "gt", "v": "2000", "vt": "num" },
+                { "t": "lt", "v": "500", "vt": "num" }
+              ],
+              "checkall": "true",
+              "repair": false,
+              "outputs": 2,
+              "x": 340,
+              "y": 120,
+              "wires": [["spike_fn"], ["spike_debug"]]
+            },
+            {
+              "id": "spike_fn",
+              "type": "function",
+              "z": "spike_tab_1",
+              "name": "Double payload",
+              "func": "msg.payload = msg.payload * 2;\nreturn msg;",
+              "outputs": 1,
+              "timeout": "",
+              "noerr": 0,
+              "initialize": "",
+              "finalize": "",
+              "libs": [],
+              "x": 540,
+              "y": 120,
+              "wires": [["spike_debug"]]
+            },
+            {
+              "id": "spike_debug",
+              "type": "debug",
+              "z": "spike_tab_1",
+              "name": "Spike output",
+              "active": true,
+              "tosidebar": true,
+              "console": false,
+              "tostatus": false,
+              "complete": "payload",
+              "targetType": "msg",
+              "statusVal": "",
+              "statusType": "auto",
+              "x": 740,
+              "y": 120,
+              "wires": []
+            },
+            {
+              "id": "spike_sf_def",
+              "type": "subflow",
+              "name": "Spike Subflow",
+              "info": "",
+              "category": "",
+              "in": [{ "x": 70, "y": 60, "wires": [{ "id": "spike_sf_fn" }] }],
+              "out": [{ "x": 270, "y": 60, "wires": [{ "id": "spike_sf_fn", "port": 0 }] }],
+              "env": [],
+              "meta": {},
+              "color": "#dddddd",
+              "icon": "",
+              "inputLabels": ["in"],
+              "outputLabels": ["out"]
+            },
+            {
+              "id": "spike_sf_fn",
+              "type": "function",
+              "z": "spike_sf_def",
+              "name": "Subflow pass",
+              "func": "return msg;",
+              "outputs": 1,
+              "timeout": "",
+              "noerr": 0,
+              "initialize": "",
+              "finalize": "",
+              "libs": [],
+              "x": 180,
+              "y": 60,
+              "wires": [[]]
+            },
+            {
+              "id": "spike_sf_inst",
+              "type": "subflow:spike_sf_def",
+              "z": "spike_tab_1",
+              "name": "Spike Subflow",
+              "x": 340,
+              "y": 260,
+              "wires": [["spike_debug"]]
+            }
+          ]
+          EOF
+
+          old_rev="$(curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" | jq -r .rev)"
+          echo "rev before load: $old_rev"
+          jq -n --argjson flows "$(cat /tmp/spike-flow.json)" --arg rev "$old_rev" \
+            '{flows: $flows, rev: $rev}' > /tmp/spike-post.json
+          curl -fsS -o /tmp/load-response.json -w 'POST /flows (flows) -> HTTP %{http_code}\n' \
+            -X POST -H 'Node-RED-API-Version: v2' -H 'Node-RED-Deployment-Type: flows' \
+            -H 'Content-Type: application/json' --data-binary @/tmp/spike-post.json "$NR_URL/flows"
+          cat /tmp/load-response.json | tee "$EVIDENCE_DIR/load-response.json"
+
+          curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" \
+            | jq '{rev, count: (.flows | length), ids: [.flows[].id],
+                   switch: (.flows[] | select(.id == "spike_switch") | {outputs, rules: (.rules | length)}),
+                   config: (.flows[] | select(.id == "spike_mqtt_cfg") | {type, name}),
+                   subflow: (.flows[] | select(.id == "spike_sf_def") | {name, inputs: (.in | length), outputs: (.out | length)})}' \
+            | tee "$EVIDENCE_DIR/flows-after-load.json"
+
+          echo "== stale rev probe =="
+          set +e
+          curl -sS -o /tmp/stale-rev-body.txt -w 'stale rev POST /flows -> HTTP %{http_code}\n' \
+            -X POST -H 'Node-RED-API-Version: v2' -H 'Node-RED-Deployment-Type: nodes' \
+            -H 'Content-Type: application/json' --data-binary @/tmp/spike-post.json "$NR_URL/flows" \
+            | tee "$EVIDENCE_DIR/rev-conflict.txt"
+          cat /tmp/stale-rev-body.txt | tee -a "$EVIDENCE_DIR/rev-conflict.txt"
+          set -e
+
+          echo "== GET /nodes as text/html =="
+          curl -fsS -D "$EVIDENCE_DIR/nodes-html.headers" -H 'Accept: text/html' \
+            "$NR_URL/nodes" -o "$EVIDENCE_DIR/nodes-html.html"
+          wc -c "$EVIDENCE_DIR/nodes-html.html"
+
+          echo "== GET /nodes as application/json =="
+          curl -fsS -D "$EVIDENCE_DIR/nodes-json.headers" -H 'Accept: application/json' \
+            "$NR_URL/nodes" -o "$EVIDENCE_DIR/nodes-json.json"
+          wc -c "$EVIDENCE_DIR/nodes-json.json"
+          jq '{moduleCount: length, first: .[0], hasDefaults: (map(has("defaults")) | any)}' \
+            "$EVIDENCE_DIR/nodes-json.json" | tee "$EVIDENCE_DIR/nodes-json-summary.json"
+
+          echo "== parse RED.nodes.registerType from /nodes HTML (TypeScript AST) =="
+          cat > /tmp/parse-nodes.mjs <<'EOF'
+          // Parse palette HTML (RED.nodes.registerType) with the TypeScript JS parser.
+          import { readFileSync } from "node:fs";
+          import ts from "typescript";
+
+          const html = readFileSync(process.argv[2], "utf8");
+          const scripts = [...html.matchAll(/<script[^>]*type="text\/javascript"[^>]*>([\s\S]*?)<\/script>/g)]
+            .map((m) => m[1])
+            .join("\n;\n");
+          const sf = ts.createSourceFile("nodes.js", scripts, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+          const defs = new Map();
+
+          function propMap(obj) {
+            const out = {};
+            for (const p of obj.properties) {
+              if (!ts.isPropertyAssignment(p) && !ts.isMethodDeclaration(p)) continue;
+              const name =
+                ts.isIdentifier(p.name) || ts.isStringLiteral(p.name) || ts.isNumericLiteral(p.name)
+                  ? p.name.text
+                  : undefined;
+              if (name !== undefined) out[name] = p;
+            }
+            return out;
+          }
+          function lit(node) {
+            if (!node) return null;
+            if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+            if (ts.isNumericLiteral(node)) return Number(node.text);
+            if (node.kind === ts.SyntaxKind.TrueKeyword) return true;
+            if (node.kind === ts.SyntaxKind.FalseKeyword) return false;
+            if (node.kind === ts.SyntaxKind.NullKeyword) return null;
+            if (ts.isArrayLiteralExpression(node)) {
+              return node.elements.map((e) => lit(e)).filter((v) => v !== undefined);
+            }
+            return undefined;
+          }
+          function walk(node) {
+            if (ts.isCallExpression(node)) {
+              const expr = node.expression;
+              if (
+                ts.isPropertyAccessExpression(expr) &&
+                ts.isPropertyAccessExpression(expr.expression) &&
+                ts.isIdentifier(expr.expression.expression) &&
+                expr.expression.expression.text === "RED" &&
+                expr.expression.name.text === "nodes" &&
+                expr.name.text === "registerType" &&
+                node.arguments.length >= 2 &&
+                ts.isStringLiteralLike(node.arguments[0]) &&
+                ts.isObjectLiteralExpression(node.arguments[1])
+              ) {
+                const type = node.arguments[0].text;
+                const top = propMap(node.arguments[1]);
+                const defaults = {};
+                if (top.defaults && ts.isObjectLiteralExpression(top.defaults.initializer)) {
+                  for (const [k, p] of Object.entries(propMap(top.defaults.initializer))) {
+                    if (ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)) {
+                      const fp = propMap(p.initializer);
+                      defaults[k] = fp.value ? { value: lit(fp.value.initializer) ?? "<non-literal>" } : { value: "<omitted>" };
+                    } else defaults[k] = { value: "<non-literal>" };
+                  }
+                }
+                const credentials = {};
+                if (top.credentials && ts.isObjectLiteralExpression(top.credentials.initializer)) {
+                  for (const [k, p] of Object.entries(propMap(top.credentials.initializer))) {
+                    if (ts.isPropertyAssignment(p) && ts.isObjectLiteralExpression(p.initializer)) {
+                      const cp = propMap(p.initializer);
+                      credentials[k] = cp.type ? lit(cp.type.initializer) ?? "<expr>" : "?";
+                    }
+                  }
+                }
+                defs.set(type, {
+                  type,
+                  category: top.category ? lit(top.category.initializer) ?? "<expr>" : undefined,
+                  defaults: Object.fromEntries(Object.entries(defaults).map(([k, v]) => [k, v.value])),
+                  defaultKeys: Object.keys(defaults),
+                  credentials,
+                  inputs: top.inputs ? lit(top.inputs.initializer) ?? "<expr>" : undefined,
+                  outputs: top.outputs ? lit(top.outputs.initializer) ?? "<expr>" : undefined,
+                });
+              }
+            }
+            ts.forEachChild(node, walk);
+          }
+          walk(sf);
+          const wanted = ["switch", "function", "mqtt-broker", "inject", "debug"];
+          const summary = {
+            registeredTypes: defs.size,
+            allTypes: [...defs.keys()].sort(),
+            samples: Object.fromEntries(wanted.filter((t) => defs.has(t)).map((t) => [t, defs.get(t)])),
+          };
+          console.log(JSON.stringify(summary, null, 2));
+          if (!wanted.every((t) => defs.has(t))) {
+            console.error("missing expected node types");
+            process.exit(1);
+          }
+          if (defs.get("mqtt-broker").credentials.password !== "password") {
+            console.error("mqtt-broker credential keys not parsed");
+            process.exit(1);
+          }
+          if (defs.get("switch").defaultKeys.length < 5 || defs.get("function").defaults.func === undefined) {
+            console.error("defaults not parsed");
+            process.exit(1);
+          }
+          EOF
+          node /tmp/parse-nodes.mjs "$EVIDENCE_DIR/nodes-html.html" > "$EVIDENCE_DIR/nodes-html-parsed.json"
+          jq '{registeredTypes, samples: (.samples | with_entries(.value |= {category, defaultKeys: (.defaultKeys | length), credentials, inputs, outputs, defaults: (.defaults | to_entries[:6] | from_entries)}))}' \
+            "$EVIDENCE_DIR/nodes-html-parsed.json" | tee "$EVIDENCE_DIR/nodes-html-summary.json"
+
+      - name: Prepare stdio MCP probe helper
+        run: |
+          cat > /tmp/probe-mcp.mjs <<'EOF'
+          // Minimal MCP stdio probe: spawn a server, initialize, list tools, run scripted calls.
+          import { spawn } from "node:child_process";
+
+          const spec = JSON.parse(process.argv[2]);
+          const child = spawn(spec.command, spec.args ?? [], {
+            env: { ...process.env, ...(spec.env ?? {}) },
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+          let buffer = "";
+          const pending = new Map();
+          let nextId = 1;
+          const logs = [];
+          child.stderr.on("data", (d) => logs.push(`[stderr] ${d}`));
+          child.stdout.on("data", (d) => {
+            buffer += d.toString();
+            let i;
+            while ((i = buffer.indexOf("\n")) >= 0) {
+              const line = buffer.slice(0, i).trim();
+              buffer = buffer.slice(i + 1);
+              if (!line) continue;
+              let msg;
+              try {
+                msg = JSON.parse(line);
+              } catch {
+                continue;
+              }
+              if (msg.id !== undefined && pending.has(msg.id)) {
+                const { resolve } = pending.get(msg.id);
+                pending.delete(msg.id);
+                resolve(msg);
+              }
+            }
+          });
+          function send(method, params) {
+            const id = nextId++;
+            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
+            return new Promise((resolve, reject) => {
+              pending.set(id, { resolve });
+              setTimeout(() => reject(new Error(`timeout waiting for ${method}`)), 30000);
+            });
+          }
+          function notify(method, params) {
+            child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method, params }) + "\n");
+          }
+          function textOf(res) {
+            if (res.error) return JSON.stringify({ rpcError: res.error });
+            const c = res.result?.content;
+            if (Array.isArray(c)) return c.map((x) => x.text ?? `[${x.type}]`).join("\n");
+            return JSON.stringify(res.result);
+          }
+          function getPath(obj, path) {
+            return path.split(".").reduce((o, k) => (o == null ? undefined : o[k]), obj);
+          }
+          function resolveArgs(value, parsed) {
+            if (typeof value === "string") {
+              const m = /^\{\{call:(\d+)\.([\w.]+)\}\}$/.exec(value);
+              if (m) return getPath(parsed[Number(m[1])], m[2]);
+              return value;
+            }
+            if (Array.isArray(value)) return value.map((v) => resolveArgs(v, parsed));
+            if (value && typeof value === "object") {
+              return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, resolveArgs(v, parsed)]));
+            }
+            return value;
+          }
+          const results = { calls: [] };
+          try {
+            const init = await send("initialize", {
+              protocolVersion: "2025-03-26",
+              capabilities: {},
+              clientInfo: { name: "spike-probe", version: "1.0.0" },
+            });
+            results.initialize = init.result?.serverInfo ?? init;
+            notify("notifications/initialized", {});
+            const list = await send("tools/list", {});
+            results.tools = (list.result?.tools ?? []).map((t) => t.name);
+            results.toolCount = results.tools.length;
+            const parsed = [];
+            for (const call of spec.calls ?? []) {
+              const args = resolveArgs(call.args ?? {}, parsed);
+              const res = await send("tools/call", { name: call.name, arguments: args });
+              const text = textOf(res);
+              let json;
+              try {
+                json = JSON.parse(text);
+              } catch {
+                json = undefined;
+              }
+              parsed.push(json);
+              const limit = call.limit ?? 1200;
+              results.calls.push({
+                name: call.name,
+                isError: res.result?.isError === true || Boolean(res.error),
+                sample: text.length > limit ? text.slice(0, limit) + "…" : text,
+                ...(call.pick && json ? { picked: Object.fromEntries(call.pick.map((k) => [k, json[k]])) } : {}),
+              });
+            }
+          } catch (e) {
+            results.probeError = String(e);
+          } finally {
+            child.kill("SIGTERM");
+            results.stderrTail = logs.join("").split("\n").slice(-8).join("\n");
+          }
+          console.log(JSON.stringify(results, null, 2));
+          EOF
+
+      - name: "Exercise jp5lab/flow-otter (source + live stdio)"
+        run: |
+          set -eu
+          FLOW_OTTER_COMMIT=f9dc16ff69a1c514459af2120998e4ea4b716011
+          mkdir -p /tmp/flow-otter && cd /tmp/flow-otter
+          git init -q
+          git fetch -q --depth 1 https://github.com/jp5lab/flow-otter.git "$FLOW_OTTER_COMMIT"
+          git checkout -q FETCH_HEAD
+          echo "flow-otter commit: $(git rev-parse HEAD) license: $(jq -r .license package.json)"
+          npm ci --no-audit --no-fund >/tmp/flow-otter-install.log 2>&1
+          npm run build >/tmp/flow-otter-build.log 2>&1
+
+          {
+            echo "== flow-otter contract source inspection =="
+            echo "transports: $(ls src/server/transport | tr '\n' ' ')"
+            echo "Streamable HTTP references: $(grep -rli 'StreamableHTTP' src | wc -l)"
+            echo "rev/409 handling: $(grep -c '409' src/adapters/nodered/client.ts) hits in client.ts"
+            echo "default deploy mode: $(grep -E \"DEFAULT_DEPLOY_MODE\" src/adapters/nodered/deploy.ts | head -1)"
+            echo "palette fetch: $(grep -nE \"GET.*'/nodes'|'/nodes'\" src/adapters/nodered/client.ts | head -3)"
+            echo "Accept header near /nodes: $(grep -B2 -A2 \"'/nodes'\" src/adapters/nodered/client.ts | tr '\n' ' ')"
+            echo "credential refusal: $(grep -c 'credentials are not authored' src/server/tools/author/add-config-node.ts) hit(s)"
+            echo "/comms references: $(grep -c '/comms' src/adapters/nodered/comms.ts) hits"
+            echo "Chit references: $(grep -rli 'chit' src | wc -l)"
+          } | tee "$EVIDENCE_DIR/flow-otter-source.txt"
+
+          env_spec='{"FLOW_SOURCE":"admin-api","NODE_RED_BASE_URL":"http://127.0.0.1:1880","ENVIRONMENT_NAME":"spike","READ_ONLY_MODE":"false","ENABLE_WRITE_TOOLS":"true","ENABLE_DEPLOY_TOOLS":"true"}'
+          node /tmp/probe-mcp.mjs "{\"command\":\"node\",\"args\":[\"/tmp/flow-otter/dist/bin/flow-otter.js\"],\"env\":$env_spec,\"calls\":[
+            {\"name\":\"list_flows\",\"limit\":700},
+            {\"name\":\"health_check\",\"limit\":900},
+            {\"name\":\"list_installed_node_types\",\"limit\":900},
+            {\"name\":\"stage_changes\",\"args\":{\"ops\":[{\"op\":\"add_comment\",\"tab_id\":\"spike_tab_1\",\"key\":\"spike-evidence\",\"text\":\"FlowOtter spike evidence\"}]},\"limit\":700,\"pick\":[\"staged_hash\",\"based_on_rev\"]},
+            {\"name\":\"deploy_staged_change\",\"args\":{\"staged_hash\":\"{{call:3.staged_hash}}\",\"confirm\":true},\"limit\":900},
+            {\"name\":\"get_recent_debug_messages\",\"args\":{},\"limit\":500},
+            {\"name\":\"add_config_node\",\"args\":{\"key\":\"spike-new-mqtt\",\"type\":\"mqtt-broker\",\"passthrough\":{\"broker\":\"localhost\",\"credentials\":{\"user\":\"x\",\"password\":\"y\"}}},\"limit\":800}
+          ]}" | tee "$EVIDENCE_DIR/flow-otter-probe.json"
+
+          curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" \
+            | jq '{rev, commentAdded: ([.flows[] | select(.type == "comment" and (.name == "FlowOtter spike evidence" or .info == "FlowOtter spike evidence"))] | length), ids: [.flows[].id]}' \
+            | tee "$EVIDENCE_DIR/flows-after-flow-otter.json"
+
+          # Drift/409 protection: stage, make an out-of-band edit through the Admin API, then deploy.
+          node /tmp/probe-mcp.mjs "{\"command\":\"node\",\"args\":[\"/tmp/flow-otter/dist/bin/flow-otter.js\"],\"env\":$env_spec,\"calls\":[
+            {\"name\":\"stage_changes\",\"args\":{\"ops\":[{\"op\":\"add_comment\",\"tab_id\":\"spike_tab_1\",\"key\":\"drift-probe\",\"text\":\"drift probe\"}]},\"limit\":400,\"pick\":[\"staged_hash\"]}
+          ]}" > /tmp/flow-otter-stage2.json
+          drift_hash="$(jq -r '.calls[0].picked.staged_hash' /tmp/flow-otter-stage2.json)"
+          echo "drift staged_hash: $drift_hash"
+
+          resp="$(curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows")"
+          echo "$resp" | jq --argjson c '{"id":"spike_oob_comment","type":"comment","z":"spike_tab_1","name":"Out of band edit","info":"","x":700,"y":260,"wires":[]}' \
+            '.flows += [$c] | {flows, rev}' > /tmp/oob.json
+          curl -fsS -o /dev/null -w 'out-of-band POST /flows -> HTTP %{http_code}\n' \
+            -X POST -H 'Node-RED-API-Version: v2' -H 'Node-RED-Deployment-Type: nodes' \
+            -H 'Content-Type: application/json' --data-binary @/tmp/oob.json "$NR_URL/flows"
+
+          node /tmp/probe-mcp.mjs "{\"command\":\"node\",\"args\":[\"/tmp/flow-otter/dist/bin/flow-otter.js\"],\"env\":$env_spec,\"calls\":[
+            {\"name\":\"deploy_staged_change\",\"args\":{\"staged_hash\":\"$drift_hash\",\"confirm\":true,\"force_takeover\":true},\"limit\":1400}
+          ]}" | tee "$EVIDENCE_DIR/flow-otter-drift.json"
+
+      - name: "Exercise fx/mcp-node-red (source + live stdio)"
+        run: |
+          set -eu
+          MCP_NODE_RED_COMMIT=082c0d43cfcd9600a1a046e2d4ff4f3c47eb0940
+          mkdir -p /tmp/mcp-node-red && cd /tmp/mcp-node-red
+          git init -q
+          git fetch -q --depth 1 https://github.com/fx/mcp-node-red.git "$MCP_NODE_RED_COMMIT"
+          git checkout -q FETCH_HEAD
+          echo "mcp-node-red commit: $(git rev-parse HEAD) license: $(jq -r .license package.json)"
+
+          {
+            echo "== mcp-node-red contract source inspection =="
+            echo "transport: $(grep -n 'Transport' src/server.ts | tr '\n' ' ')"
+            echo "Streamable HTTP references: $(grep -rli 'StreamableHTTP' src | wc -l)"
+            echo "rev in request schema: $(grep -c 'rev' src/schemas.ts) hits, in tools: $(grep -rln 'rev' src/tools | wc -l) files"
+            echo "create/update endpoints: $(grep -nE \"method: '(POST|PUT)'\" -B4 src/client.ts | grep -E \"baseUrl|method:\" | tr '\n' ' ')"
+            echo "Node-RED-Deployment-Type references: $(grep -rl 'Node-RED-Deployment-Type' src | wc -l)"
+            echo "/comms references: $(grep -rl '/comms' src | wc -l)"
+            echo "credentials guard references: $(grep -rli 'credential' src | wc -l)"
+            echo "palette /nodes: $(grep -n -A8 'async getNodes' src/client.ts | tr '\n' ' ')"
+            echo "Chit references: $(grep -rli 'chit' src | wc -l)"
+          } | tee "$EVIDENCE_DIR/mcp-node-red-source.txt"
+
+          node /tmp/probe-mcp.mjs '{"command":"npx","args":["-y","mcp-node-red@1.1.0"],"env":{"NODE_RED_URL":"http://127.0.0.1:1880"},"calls":[
+            {"name":"get_flows","limit":500},
+            {"name":"get_nodes","limit":500},
+            {"name":"validate_flow","args":{"flow":"{\"id\":\"v1\",\"label\":\"Bad type\",\"nodes\":[{\"id\":\"n1\",\"type\":\"totally-not-a-node\"}]}"},"limit":500},
+            {"name":"create_flow","args":{"flow":"{\"id\":\"mcpnr_probe_tab\",\"label\":\"mcp-node-red probe\",\"nodes\":[],\"configs\":[]}"},"limit":400,"pick":["id"]},
+            {"name":"update_flow","args":{"flowId":"{{call:3.id}}","updates":"{\"label\":\"mcp-node-red probe renamed\",\"nodes\":[]}"},"limit":400}
+          ]}' | tee "$EVIDENCE_DIR/mcp-node-red-probe.json"
+
+          echo "== final flows rev (last-writer-wins update succeeded without a rev) =="
+          curl -fsS -H 'Node-RED-API-Version: v2' "$NR_URL/flows" | jq '{rev, count: (.flows | length)}'
+
+      - name: Upload spike evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-evidence
+          path: spike-evidence/
+          if-no-files-found: warn
+          retention-days: 14
