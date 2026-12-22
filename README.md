@@ -44,6 +44,12 @@ A minimal `clients.json` (keep it out of git and mount it into the sidecar):
 Tokens must be unique and non-empty; tiers must be one of `read`, `stage`, `deploy`,
 `admin`. Tokenless stdio is `read`.
 
+## Deployment
+
+The Kubernetes sidecar deployment runbook (secrets, NetworkPolicy, client token tiers,
+Tailscale access, verification and rollback) is in [`docs/deploy.md`](docs/deploy.md);
+the standalone reference chart is in [`deploy/`](deploy).
+
 ## Quickstart
 
 ```sh
@@ -58,7 +64,8 @@ npm run start:stdio
 
 ## CI
 
-- `.github/workflows/ci.yml` — typecheck, lint and unit tests on every PR.
+- `.github/workflows/ci.yml` — typecheck, lint, unit tests and Helm chart lint/snapshot on
+  every PR.
 - `.github/workflows/image.yml` — multi-arch (`linux/amd64`, `linux/arm64`) image to
   `ghcr.io/r1chjames/node-red-flow-mcp` on `main` and `v*` tags.
 - Real Node-RED container integration tests are CI-only and tracked in #14.

@@ -1,0 +1,6 @@
+apiVersion: v2
+name: node-red-mcp
+description: Node-RED + node-red-flow-mcp sidecar reference chart for issue #15
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

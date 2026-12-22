@@ -1,0 +1,227 @@
+---
+# Source: node-red-mcp/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: node-red-mcp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: node-red
+      app.kubernetes.io/instance: node-red
+  policyTypes:
+    - Ingress
+  ingress:
+    # MCP port only: callers in the personal namespace and the Tailscale proxy.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: personal
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: infra
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: tailscale
+              app.kubernetes.io/name: tailscale-subnet-router
+      ports:
+        - protocol: TCP
+          port: 3000
+    # Human browser editor through Traefik stays unchanged. No public
+    # IngressRoute is created for the MCP port.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: infra
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: traefik
+              app.kubernetes.io/instance: traefik-v2-infra
+      ports:
+        - protocol: TCP
+          port: 1880
+---
+# Source: node-red-mcp/templates/configmap-settings.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: node-red-mcp-settings
+  labels:
+    app.kubernetes.io/name: node-red
+    app.kubernetes.io/instance: node-red
+data:
+  settings.js: |
+    // adminAuth stays enabled for humans; tokens() adds the static bearer
+    // service user "mcp" validated against the SHA-256 digest of NODERED_TOKEN.
+    const crypto = require("crypto");
+
+    const mcpTokenSha256 = "<sha256-hex-of-NODERED_TOKEN>";
+
+    module.exports = {
+      flowFile: "flows.json",
+      uiPort: 1880,
+      adminAuth: {
+        type: "credentials",
+        users: [
+          {
+            username: "admin",
+            password: "<bcrypt-hash-from-existing-settings.js>",
+            permissions: "*",
+          },
+        ],
+        tokens: function (token) {
+          return new Promise(function (resolve) {
+            const expected = String(mcpTokenSha256).toLowerCase();
+            if (!/^[0-9a-f]{64}$/.test(expected)) return resolve(null);
+            const actual = crypto.createHash("sha256").update(String(token), "utf8").digest("hex");
+            if (crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"))) {
+              resolve({ username: "mcp", permissions: "*" });
+            } else {
+              resolve(null);
+            }
+          });
+        },
+      },
+    };
+---
+# Source: node-red-mcp/templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: node-red-mcp
+  labels:
+    app.kubernetes.io/name: node-red
+    app.kubernetes.io/instance: node-red
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: node-red
+    app.kubernetes.io/instance: node-red
+  ports:
+    - name: mcp
+      port: 3000
+      targetPort: mcp
+      protocol: TCP
+---
+# Source: node-red-mcp/templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-red
+  labels:
+    app.kubernetes.io/name: node-red
+    app.kubernetes.io/instance: node-red
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-red
+      app.kubernetes.io/instance: node-red
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-red
+        app.kubernetes.io/instance: node-red
+    spec:
+      containers:
+        - name: node-red
+          image: "nodered/node-red:5.0.10-debian"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --settings
+            - /opt/node-red-mcp/settings.js
+          env:
+            - name: FLOWS
+              value: flows.json
+            - name: TZ
+              value: Europe/London
+          ports:
+            - name: http
+              containerPort: 1880
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+          volumeMounts:
+            - name: node-red-mcp-settings
+              mountPath: /opt/node-red-mcp/settings.js
+              subPath: settings.js
+              readOnly: true
+          resources:
+            limits:
+              cpu: "1"
+              memory: 512Mi
+            requests:
+              cpu: 250m
+              memory: 320Mi
+        - name: node-red-mcp
+          image: "ghcr.io/r1chjames/node-red-flow-mcp:sha-4ece64b"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MCP_TRANSPORT
+              value: http
+            - name: PORT
+              value: "3000"
+            - name: NODERED_URL
+              value: "http://127.0.0.1:1880"
+            - name: NODERED_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: node-red-mcp
+                  key: NODERED_TOKEN
+            - name: MCP_CLIENTS_FILE
+              value: "/etc/node-red-mcp-clients/clients.json"
+            - name: AUDIT_LOG_PATH
+              value: "/tmp/audit.jsonl"
+          ports:
+            - name: mcp
+              containerPort: 3000
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: mcp
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: mcp
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: node-red-mcp-clients
+              mountPath: /etc/node-red-mcp-clients
+              readOnly: true
+          resources:
+            limits:
+              cpu: 100m
+              memory: 128Mi
+            requests:
+              cpu: 50m
+              memory: 64Mi
+      volumes:
+        - name: node-red-mcp-settings
+          configMap:
+            name: node-red-mcp-settings
+            defaultMode: 0444
+        - name: node-red-mcp-clients
+          secret:
+            secretName: node-red-mcp-clients
+            defaultMode: 0444
+            items:
+              - key: clients.json
+                path: clients.json

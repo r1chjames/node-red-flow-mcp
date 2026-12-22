@@ -1,0 +1,111 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: node-red
+  labels:
+    app.kubernetes.io/name: node-red
+    app.kubernetes.io/instance: node-red
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: node-red
+      app.kubernetes.io/instance: node-red
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: node-red
+        app.kubernetes.io/instance: node-red
+    spec:
+      containers:
+        - name: node-red
+          image: "{{ .Values.nodeRed.image.repository }}:{{ .Values.nodeRed.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          args:
+            - --settings
+            - /opt/node-red-mcp/settings.js
+          env:
+            - name: FLOWS
+              value: flows.json
+            - name: TZ
+              value: Europe/London
+          ports:
+            - name: http
+              containerPort: {{ .Values.nodeRed.servicePort }}
+              protocol: TCP
+          readinessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: http
+            periodSeconds: 30
+          volumeMounts:
+            - name: node-red-mcp-settings
+              mountPath: /opt/node-red-mcp/settings.js
+              subPath: settings.js
+              readOnly: true
+          resources:
+            {{- toYaml .Values.nodeRed.resources | nindent 12 }}
+        - name: node-red-mcp
+          image: "{{ .Values.sidecar.image.repository }}:{{ .Values.sidecar.image.tag }}"
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: MCP_TRANSPORT
+              value: http
+            - name: PORT
+              value: {{ .Values.sidecar.port | quote }}
+            - name: NODERED_URL
+              value: {{ .Values.sidecar.env.NODERED_URL | quote }}
+            - name: NODERED_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.secrets.adminToken.name }}
+                  key: {{ .Values.secrets.adminToken.key }}
+            - name: MCP_CLIENTS_FILE
+              value: "{{ .Values.secrets.clients.mountPath }}/{{ .Values.secrets.clients.key }}"
+            - name: AUDIT_LOG_PATH
+              value: {{ .Values.sidecar.env.AUDIT_LOG_PATH | quote }}
+          ports:
+            - name: mcp
+              containerPort: {{ .Values.sidecar.port }}
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: mcp
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: mcp
+            periodSeconds: 30
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: node-red-mcp-clients
+              mountPath: {{ .Values.secrets.clients.mountPath }}
+              readOnly: true
+          resources:
+            {{- toYaml .Values.sidecar.resources | nindent 12 }}
+      volumes:
+        - name: node-red-mcp-settings
+          configMap:
+            name: node-red-mcp-settings
+            defaultMode: 0444
+        - name: node-red-mcp-clients
+          secret:
+            secretName: {{ .Values.secrets.clients.name }}
+            defaultMode: 0444
+            items:
+              - key: {{ .Values.secrets.clients.key }}
+                path: {{ .Values.secrets.clients.key }}

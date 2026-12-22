@@ -1,0 +1,45 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: node-red-mcp
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: node-red
+      app.kubernetes.io/instance: node-red
+  policyTypes:
+    - Ingress
+  ingress:
+    # MCP port only: callers in the personal namespace and the Tailscale proxy.
+    - from:
+        {{- range .Values.networkPolicy.clientNamespaces }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ . }}
+        {{- end }}
+        {{- if .Values.networkPolicy.tailscale.enabled }}
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.tailscale.namespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.tailscale.podLabels | nindent 14 }}
+        {{- end }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.service.port }}
+    # Human browser editor through Traefik stays unchanged. No public
+    # IngressRoute is created for the MCP port.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingress.namespace }}
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: {{ .Values.networkPolicy.ingress.appName }}
+              app.kubernetes.io/instance: {{ .Values.networkPolicy.ingress.appInstance }}
+      ports:
+        - protocol: TCP
+          port: {{ .Values.nodeRed.servicePort }}
+{{- end }}

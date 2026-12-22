@@ -32,6 +32,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Helm chart lint and snapshot
+        run: |
+          helm lint deploy
+          helm template node-red-mcp deploy --namespace smart-home \
+            | diff -u test/fixtures/deploy-chart.golden.yaml -
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint

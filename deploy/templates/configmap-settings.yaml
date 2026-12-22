@@ -1,0 +1,43 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: node-red-mcp-settings
+  labels:
+    app.kubernetes.io/name: node-red
+    app.kubernetes.io/instance: node-red
+data:
+  settings.js: |
+    // adminAuth stays enabled for humans; tokens() adds the static bearer
+    // service user "mcp" validated against the SHA-256 digest of NODERED_TOKEN.
+    const crypto = require("crypto");
+
+    const mcpTokenSha256 = {{ .Values.nodeRed.adminAuth.mcpTokenSha256 | quote }};
+
+    module.exports = {
+      flowFile: "flows.json",
+      uiPort: {{ .Values.nodeRed.servicePort }},
+      adminAuth: {
+        type: "credentials",
+        users: [
+    {{- range .Values.nodeRed.adminAuth.users }}
+          {
+            username: {{ .username | quote }},
+            password: {{ .passwordHash | quote }},
+            permissions: {{ .permissions | quote }},
+          },
+    {{- end }}
+        ],
+        tokens: function (token) {
+          return new Promise(function (resolve) {
+            const expected = String(mcpTokenSha256).toLowerCase();
+            if (!/^[0-9a-f]{64}$/.test(expected)) return resolve(null);
+            const actual = crypto.createHash("sha256").update(String(token), "utf8").digest("hex");
+            if (crypto.timingSafeEqual(Buffer.from(actual, "hex"), Buffer.from(expected, "hex"))) {
+              resolve({ username: "mcp", permissions: "*" });
+            } else {
+              resolve(null);
+            }
+          });
+        },
+      },
+    };
