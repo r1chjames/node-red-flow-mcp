@@ -8,9 +8,7 @@ export type JsonataCheck = { ok: true } | { ok: false; message: string; position
 const BINARY_OPERATORS = new Set([
   "+",
   "-",
-  "*",
   "/",
-  "%",
   "=",
   "!=",
   "<",
@@ -81,8 +79,13 @@ export function checkJsonata(input: unknown): JsonataCheck {
       lastToken = "operand";
       continue;
     }
-    if (ch === "/" && (value[i + 1] === "/" || value[i + 1] === "*")) {
-      return { ok: false, message: "Comments are not valid JSONata", position: i };
+    if (ch === "/" && value[i + 1] === "*") {
+      const close = value.indexOf("*/", i + 2);
+      if (close === -1) {
+        return { ok: false, message: "Unterminated comment", position: i };
+      }
+      i = close + 2;
+      continue;
     }
     if (ch in CLOSERS) {
       stack.push({ open: ch, index: i });
@@ -100,6 +103,24 @@ export function checkJsonata(input: unknown): JsonataCheck {
       continue;
     }
     // Two-character operators first (longest match matters for ~>, :=, .., !=, <=, >=).
+    if (ch === "*" && value[i + 1] === "*") {
+      // Descendant wildcard `**` is a path step / primary when not in binary position.
+      i += 2;
+      lastToken = "operand";
+      continue;
+    }
+    if (ch === "*" || ch === "%") {
+      // Wildcard path step (`*`, `payload.*`, `%.field`) when not in binary position;
+      // in binary position these are multiply / modulo operators.
+      if (lastToken === "operand") {
+        i++;
+        lastToken = "operator";
+      } else {
+        i++;
+        lastToken = "operand";
+      }
+      continue;
+    }
     const two = value.slice(i, i + 2);
     if (two === ":=" || two === "~>" || two === ".." || two === "!=" || two === "<=" || two === ">=") {
       if (lastToken === "none") {
@@ -121,8 +142,8 @@ export function checkJsonata(input: unknown): JsonataCheck {
       lastToken = "operator";
       continue;
     }
-    if (ch === "-" && lastToken === "none") {
-      // unary minus at start of an expression
+    if ((ch === "-" || ch === "+") && lastToken === "none") {
+      // unary minus / plus at start of an expression
       i++;
       lastToken = "operator";
       continue;
@@ -131,21 +152,7 @@ export function checkJsonata(input: unknown): JsonataCheck {
       if (lastToken === "none") {
         return { ok: false, message: `Unexpected operator '${ch}'`, position: i };
       }
-      if (lastToken === "operator" && ch !== "-" && ch !== "*") {
-        return { ok: false, message: `Unexpected operator '${ch}'`, position: i };
-      }
-      i++;
-      lastToken = "operator";
-      continue;
-    }
-    if (ch === "*" || ch === "/" || ch === "%" || ch === "+") {
-      if (lastToken === "none") {
-        if (ch === "*") {
-          // wildcard path step is a valid operand
-          i++;
-          lastToken = "operand";
-          continue;
-        }
+      if (lastToken === "operator" && ch !== "-") {
         return { ok: false, message: `Unexpected operator '${ch}'`, position: i };
       }
       i++;

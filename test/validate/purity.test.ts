@@ -9,9 +9,10 @@ describe("src/validate purity", () => {
   it("imports only acorn and local validate modules, and never calls network/fs APIs", () => {
     const files = readdirSync(validateDir).filter((f) => f.endsWith(".ts"));
     expect(files.length).toBeGreaterThan(0);
-    const importRe = /^\s*import[^\n]*?["']([^"']+)["']/gm;
+    const importRe = /^\s*import\s+(?:type\s+)?(?:[^;]*?\bfrom\s+)?["']([^"']+)["']/gm;
     for (const file of files) {
-      const source = readFileSync(join(validateDir, file), "utf8");
+      const raw = readFileSync(join(validateDir, file), "utf8");
+      const source = raw.replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "");
       const imports = [...source.matchAll(importRe)].map((m) => m[1]);
       for (const spec of imports) {
         const allowed =
@@ -41,6 +42,14 @@ describe("checkJsonata", () => {
       "items[price > 10].name",
       "a := 1; a + 2",
       '$string(payload."odd key")',
+      "*",
+      "payload.*",
+      "$.*",
+      "**.name",
+      "/* leading */ payload /* trailing */ .value",
+      "a / b",
+      "a % b",
+      "a * b",
     ]) {
       expect(checkJsonata(expr), expr).toEqual({ ok: true });
     }
@@ -58,6 +67,8 @@ describe("checkJsonata", () => {
       ")",
       "a ? : b",
       "a /",
+      "/ b",
+      "/* unterminated",
     ]) {
       expect(checkJsonata(expr).ok, expr).toBe(false);
     }

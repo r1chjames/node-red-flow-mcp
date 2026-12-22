@@ -412,7 +412,7 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
       for (const [field, def] of configDefaults) {
         checkConfigRef(node, field, def.config_type as string, byId, errors);
       }
-    } else {
+    } else if (!configNode) {
       for (const [field, configType] of FALLBACK_CONFIG_REFS) {
         checkConfigRef(node, field, configType, byId, errors);
       }
@@ -426,8 +426,9 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
         const regexField =
           typeof rule.r === "string" && rule.r !== ""
             ? { field: "r", pattern: rule.r }
-            : typeof rule.t === "string" &&
-                rule.t.includes("regex") &&
+            : (rule.t === "regex" ||
+                  rule.vt === "regex" ||
+                  (typeof rule.t === "string" && rule.t.includes("regex"))) &&
                 typeof rule.v === "string" &&
                 rule.v !== ""
               ? { field: "v", pattern: rule.v }
@@ -445,16 +446,11 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
           }
         }
         const expressions: { field: string; expr: string }[] = [];
-        if (rule.vt === "jsonata" && typeof rule.v === "string" && rule.v !== "") {
-          expressions.push({ field: "v", expr: rule.v });
-        }
-        if (
-          typeof rule.t === "string" &&
-          rule.t.startsWith("jsonata") &&
-          typeof rule.v === "string" &&
-          rule.v !== "" &&
-          rule.vt !== "jsonata"
-        ) {
+        const isJsonata =
+          rule.vt === "jsonata" ||
+          rule.vt === "jsonata_exp" ||
+          (typeof rule.t === "string" && rule.t.startsWith("jsonata"));
+        if (isJsonata && typeof rule.v === "string" && rule.v !== "") {
           expressions.push({ field: "v", expr: rule.v });
         }
         for (const { field, expr } of expressions) {

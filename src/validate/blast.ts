@@ -130,7 +130,10 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
 
   const inspectNode = (id: string, node: NodeRedNode | undefined) => {
     if (!node) return;
-    if (node.type === "tab" && touched.has(id)) directTabTouched = true;
+    if (node.type === "tab" && touched.has(id)) {
+      directTabTouched = true;
+      touchedTabIds.add(id);
+    }
     const schema = lookup(node.type);
     if (isConfigNode(node, schema)) touchedConfig.value = true;
     if (node.z) {
@@ -153,7 +156,7 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
 
   const touched_tabs = [...touchedTabIds]
     .map((id) => {
-      const tab = tabs.get(id);
+      const tab = tabs.get(id) ?? baseById.get(id);
       const label = tab && typeof tab.label === "string" ? tab.label : undefined;
       return { id, ...(label !== undefined ? { label } : {}) };
     })

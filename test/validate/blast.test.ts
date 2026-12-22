@@ -138,6 +138,16 @@ describe("computeBlastRadius", () => {
     expect(iterable.protected_flow).toBe(true);
   });
 
+  it("reports a removed tab from base_flows in touched tabs with its base label", () => {
+    const base: NodeRedNode[] = [tab("t1", "Old Tab"), tab("t2", "Keep")];
+    const draft = makeDraft([tab("t2", "Keep")]);
+    const blast = computeBlastRadius(draft, { base_flows: base });
+    expect(blast.touched_node_ids).toEqual(["t1"]);
+    expect(blast.touched_tab_ids).toEqual(["t1"]);
+    expect(blast.touched_tab_labels).toEqual(["Old Tab"]);
+    expect(blast.restart_scope).toBe("flows");
+  });
+
   it("includes base_flows diff ids in touched_node_ids", () => {
     const base: NodeRedNode[] = [
       tab("t1"),

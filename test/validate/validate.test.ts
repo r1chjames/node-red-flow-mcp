@@ -201,7 +201,7 @@ describe("validateDraft hard errors", () => {
     const validRegex = validateDraft(
       makeDraft([
         tab("t1"),
-        { id: "sw", type: "switch", z: "t1", rules: [{ t: "payload", vt: "str", r: "^foo$" }] },
+        { id: "sw", type: "switch", z: "t1", rules: [{ t: "regex", vt: "str", v: "^foo$" }] },
       ]),
       { schemas },
     );
@@ -295,19 +295,43 @@ describe("validateDraft hard errors", () => {
     const wrongType = validateDraft(
       makeDraft([
         tab("t1"),
-        { id: "cfg", type: "mqtt-broker", credentials: { user: "u" } },
+        { id: "cfg", type: "tls-config", credentials: { pass: "secret" } },
         { id: "m1", type: "mqtt in", z: "t1", topic: "x", broker: "cfg" },
       ]),
-      { schemas: { "mqtt in": schemas["mqtt in"] } },
+      {
+        schemas: {
+          "mqtt in": schemas["mqtt in"],
+          "tls-config": {
+            type: "tls-config",
+            category: "config",
+            defaults: {},
+            credentials: ["pass"],
+            inputs: 0,
+            outputs: { dynamic: false, count: 0 },
+          },
+        },
+      },
     );
-    // "mqtt-broker" unknown with schema provided, but not flagged by config-ref since type matches.
-    expect(codes(wrongType)).not.toContain("ERR_CONFIG_REF_MISSING");
+    expect(
+      wrongType.errors.some(
+        (e) => e.code === "ERR_CONFIG_REF_MISSING" && e.field === "broker" && e.config_type === "mqtt-broker",
+      ),
+    ).toBe(true);
 
     const fallback = validateDraft(
       makeDraft([tab("t1"), { id: "m1", type: "mqtt in", z: "t1", topic: "x", broker: "nope" }]),
       {},
     );
     expect(codes(fallback)).toContain("ERR_CONFIG_REF_MISSING");
+
+    const configNodeHost = validateDraft(
+      makeDraft([
+        tab("t1"),
+        { id: "cfg", type: "mqtt-broker", broker: "localhost", credentials: { user: "u" } },
+      ]),
+      {},
+    );
+    expect(codes(configNodeHost)).not.toContain("ERR_CONFIG_REF_MISSING");
   });
 
   it("reports ERR_CREDENTIAL_RISK for empty/blank credentials and delete+recreate", () => {
@@ -394,7 +418,7 @@ describe("validateDraft hard errors", () => {
           id: "sw",
           type: "switch",
           z: "t1",
-          rules: [{ t: "payload", vt: "jsonata", v: "payload +" }],
+          rules: [{ t: "eq", vt: "jsonata_exp", v: "payload +" }],
         },
       ]),
       { schemas },
@@ -428,6 +452,20 @@ describe("validateDraft hard errors", () => {
       { schemas },
     );
     expect(codes(valid)).not.toContain("ERR_JSONATA_SYNTAX");
+
+    const validSwitch = validateDraft(
+      makeDraft([
+        tab("t1"),
+        {
+          id: "sw",
+          type: "switch",
+          z: "t1",
+          rules: [{ t: "eq", vt: "jsonata_exp", v: "payload > 5" }],
+        },
+      ]),
+      { schemas },
+    );
+    expect(codes(validSwitch)).not.toContain("ERR_JSONATA_SYNTAX");
   });
 });
 
