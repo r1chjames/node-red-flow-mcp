@@ -44,6 +44,9 @@ const SECRET_VALUES = [
   "HASHED-PASSWORD-VALUE",
   "HTTP-NODE-PASS-VALUE",
   "GLOBAL-API-KEY-VALUE",
+  "MEMBER-CRED-SECRET",
+  "AKIA-ACCESS-KEY-VALUE",
+  "u:secret@h",
 ];
 
 const settingsPayload = {
@@ -55,7 +58,13 @@ const settingsPayload = {
     users: [{ username: "admin", password: "HASHED-PASSWORD-VALUE" }],
   },
   httpNodeAuth: { user: "nodeuser", pass: "HTTP-NODE-PASS-VALUE" },
-  functionGlobalContext: { apiKey: "GLOBAL-API-KEY-VALUE", safeValue: "ok" },
+  functionGlobalContext: {
+    apiKey: "GLOBAL-API-KEY-VALUE",
+    accessKey: "AKIA-ACCESS-KEY-VALUE",
+    connectionString: "postgres://u:secret@h/db",
+    endpoint: "postgres://u:secret@h/db",
+    safeValue: "ok",
+  },
   editorTheme: { projects: { enabled: false } },
 };
 
@@ -179,6 +188,29 @@ describe("inspect tool registration", () => {
       expect(registry.tierOf(tool.name)).toBe("read");
     }
   });
+
+  it("advertises each tool's real zod input schema in tools/list", async () => {
+    const { client } = await connect(standardHandler());
+
+    const listed = await client.listTools();
+    const getFlow = listed.tools.find((tool) => tool.name === "get_flow");
+    const schema = getFlow?.inputSchema as {
+      type: string;
+      properties: Record<string, Record<string, unknown>>;
+      required?: string[];
+    };
+    expect(schema.type).toBe("object");
+    expect(Object.keys(schema.properties).sort()).toEqual(["format", "id"]);
+    expect(schema.properties.id).toMatchObject({ type: "string" });
+    expect(schema.properties.format).toMatchObject({
+      type: "string",
+      enum: ["outline", "graph", "json"],
+    });
+    expect(schema.required).toEqual(["id"]);
+
+    const getSettings = listed.tools.find((tool) => tool.name === "get_settings");
+    expect(getSettings?.inputSchema).toMatchObject({ type: "object", properties: {} });
+  });
 });
 
 describe("list_flows", () => {
@@ -206,7 +238,7 @@ describe("list_flows", () => {
     expect(subflow).toMatchObject({ label: "Utility", nodeCount: 1, protected: false });
 
     const hotWater = flows.find((flow) => flow.id === "tab_hot_water");
-    expect(hotWater).toMatchObject({ nodeCount: 3, protected: false });
+    expect(hotWater).toMatchObject({ nodeCount: 5, protected: false });
   });
 
   it("includes disabled flows only when include_disabled is true", async () => {
@@ -269,13 +301,47 @@ describe("get_flow", () => {
     expect(result.json.edges).toContainEqual({ from: "n_switch", port: 1, to: "n_out_off" });
   });
 
-  it("returns raw tab nodes for json format without credential material", async () => {
+  it("returns raw tab and member nodes for json format with credentials stripped everywhere", async () => {
     const { client } = await connect(standardHandler());
     const result = await callTool(client, "get_flow", { id: "tab_hot_water", format: "json" });
     expect(result.isError).toBe(false);
+    const flow = result.json.flow as Record<string, unknown>;
+    expect(flow).toMatchObject({
+      id: "tab_hot_water",
+      label: "Hot water",
+      info: "Domestic hot water tank",
+      environment: ["TANK_LIMIT"],
+      locked: true,
+    });
     const nodes = result.json.nodes as Array<Record<string, unknown>>;
-    expect(nodes.map((node) => node.id)).toEqual(["n_ha", "n_hw_debug", "n_sf_inst"]);
+    expect(nodes.map((node) => node.id)).toEqual([
+      "n_ha",
+      "n_hw_debug",
+      "n_link_in",
+      "n_link_out",
+      "n_sf_inst",
+    ]);
+    for (const node of nodes) expect(Object.hasOwn(node, "credentials")).toBe(false);
     for (const secret of SECRET_VALUES) expect(result.text).not.toContain(secret);
+  });
+
+  it("includes link out -> link in adjacency in graph, outline and get_node", async () => {
+    const { client } = await connect(standardHandler());
+
+    const graph = await callTool(client, "get_flow", { id: "tab_hot_water", format: "graph" });
+    expect(graph.json.lines).toContain("n_link_out --> n_link_in");
+    expect(graph.json.edges).toContainEqual({ from: "n_link_out", port: 0, to: "n_link_in" });
+
+    const outline = await callTool(client, "get_flow", { id: "tab_hot_water" });
+    const linkOut = (outline.json.nodes as Array<Record<string, unknown>>).find(
+      (node) => node.id === "n_link_out",
+    );
+    expect(linkOut?.out).toEqual([{ port: 0, to: ["n_link_in"] }]);
+
+    const linkNode = await callTool(client, "get_node", { id: "n_link_out" });
+    expect(linkNode.json.out_wires).toEqual([{ port: 0, to: ["n_link_in"] }]);
+    const linkIn = await callTool(client, "get_node", { id: "n_link_in" });
+    expect(linkIn.json.in_wires).toEqual([{ from: "n_link_out", port: 0 }]);
   });
 
   it("returns ERR_CONFIG_REF_MISSING for an unknown flow id", async () => {
@@ -375,6 +441,12 @@ describe("search", () => {
     expect((topic.json.matches as Array<Record<string, unknown>>).map((entry) => entry.id)).toEqual([
       "n_out_on",
     ]);
+
+    const multiline = await callTool(client, "search", { query: "/return msg/" });
+    const lines = (multiline.json.matches as Array<Record<string, unknown>>).map(
+      (entry) => (entry.snippets as Record<string, string>).func,
+    );
+    expect(lines).toEqual(["return msg;", "return msg;"]);
   });
 
   it("supports regex queries, type and flow filters, and rejects bad regex", async () => {
@@ -397,8 +469,25 @@ describe("search", () => {
       "n_hw_debug",
     ]);
 
+    const sticky = await callTool(client, "search", { query: "/heating/y" });
+    expect((sticky.json.matches as Array<Record<string, unknown>>).map((entry) => entry.id)).toEqual([
+      "n_in_flow",
+      "n_out_on",
+    ]);
+    const stickyAgain = await callTool(client, "search", { query: "/heating/y" });
+    expect(stickyAgain.json.matches).toEqual(sticky.json.matches);
+
     const secrets = await callTool(client, "search", { query: "secret" });
     expect(secrets.json.count).toBe(0);
+
+    const catastrophic = await callTool(client, "search", { query: "/(a+)+$/" });
+    expect(catastrophic.isError).toBe(true);
+    expect(catastrophic.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(catastrophic.text).toContain("too complex");
+
+    const backreference = await callTool(client, "search", { query: "/(a)\\1/" });
+    expect(backreference.isError).toBe(true);
+    expect(backreference.json.code).toBe("ERR_SCHEMA_VALIDATION");
 
     const invalid = await callTool(client, "search", { query: "/[unclosed/" });
     expect(invalid.isError).toBe(true);
@@ -418,6 +507,9 @@ describe("get_settings", () => {
     expect(settings.editorTheme).toEqual({ projects: { enabled: false } });
     expect(settings.functionGlobalContext).toEqual({
       apiKey: "[redacted]",
+      accessKey: "[redacted]",
+      connectionString: "[redacted]",
+      endpoint: "postgres://[redacted]@h/db",
       safeValue: "ok",
     });
     expect(settings.adminAuth).toBe("[redacted]");

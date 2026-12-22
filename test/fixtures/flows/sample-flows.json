@@ -1,7 +1,13 @@
 {
   "rev": "rev-fixture-1",
   "flows": [
-    { "id": "n_out_off", "type": "debug", "z": "tab_heating", "name": "Relay off", "wires": [] },
+    {
+      "id": "n_out_off",
+      "type": "debug",
+      "z": "tab_heating",
+      "name": "Relay off",
+      "wires": []
+    },
     {
       "id": "cfg_mqtt",
       "type": "mqtt-broker",
@@ -9,7 +15,10 @@
       "broker": "core-mosquitto",
       "port": 1883,
       "tls": "cfg_tls",
-      "credentials": { "user": "mqtt-user-secret", "password": "mqtt-pass-secret" }
+      "credentials": {
+        "user": "mqtt-user-secret",
+        "password": "mqtt-pass-secret"
+      }
     },
     {
       "id": "tab_heating",
@@ -45,7 +54,12 @@
       "broker": "cfg_mqtt",
       "wires": [["n_eval"]]
     },
-    { "id": "tab_old", "type": "tab", "label": "Old experiments", "disabled": true },
+    {
+      "id": "tab_old",
+      "type": "tab",
+      "label": "Old experiments",
+      "disabled": true
+    },
     {
       "id": "n_eval",
       "type": "function",
@@ -70,7 +84,13 @@
       "broker": "cfg_mqtt",
       "wires": []
     },
-    { "id": "n_old", "type": "inject", "z": "tab_old", "name": "Old inject", "wires": [] },
+    {
+      "id": "n_old",
+      "type": "inject",
+      "z": "tab_old",
+      "name": "Old inject",
+      "wires": []
+    },
     {
       "id": "n_ha",
       "type": "server-state-changed",
@@ -78,16 +98,34 @@
       "name": "Tank temp",
       "entity_id": "sensor.hot_water_tank",
       "server": "cfg_ha",
-      "wires": [["n_hw_debug"]]
+      "wires": [["n_hw_debug"]],
+      "credentials": {
+        "token": "MEMBER-CRED-SECRET"
+      }
     },
-    { "id": "tab_hot_water", "type": "tab", "label": "Hot water" },
+    {
+      "id": "tab_hot_water",
+      "type": "tab",
+      "label": "Hot water",
+      "info": "Domestic hot water tank",
+      "environment": ["TANK_LIMIT"],
+      "locked": true
+    },
     {
       "id": "cfg_ha",
       "type": "server",
       "name": "Home Assistant",
-      "credentials": { "token": "" }
+      "credentials": {
+        "token": ""
+      }
     },
-    { "id": "n_hw_debug", "type": "debug", "z": "tab_hot_water", "name": "Tank debug", "wires": [] },
+    {
+      "id": "n_hw_debug",
+      "type": "debug",
+      "z": "tab_hot_water",
+      "name": "Tank debug",
+      "wires": []
+    },
     {
       "id": "n_sf_inst",
       "type": "subflow:sf_util",
@@ -95,13 +133,32 @@
       "name": "Utility instance",
       "wires": []
     },
-    { "id": "sf_util", "type": "subflow", "name": "Utility" },
+    {
+      "id": "sf_util",
+      "type": "subflow",
+      "name": "Utility"
+    },
     {
       "id": "sf_member",
       "type": "function",
       "z": "sf_util",
       "name": "helper",
       "func": "return msg;",
+      "wires": []
+    },
+    {
+      "id": "n_link_out",
+      "type": "link out",
+      "z": "tab_hot_water",
+      "name": "Send to link",
+      "links": ["n_link_in"],
+      "wires": [[]]
+    },
+    {
+      "id": "n_link_in",
+      "type": "link in",
+      "z": "tab_hot_water",
+      "name": "From link",
       "wires": []
     }
   ]

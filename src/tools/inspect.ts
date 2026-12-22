@@ -129,16 +129,37 @@ function credentialFlags(node: NodeRedNode): Record<string, boolean> {
 }
 
 function stripCredentials(node: NodeRedNode): Record<string, unknown> {
-  const copy: Record<string, unknown> = { ...node };
-  delete copy.credentials;
+  const copy: Record<string, unknown> = deepStripCredentials(node) as Record<string, unknown>;
   return copy;
 }
 
-function wireTargets(node: NodeRedNode): string[][] {
-  if (!Array.isArray(node.wires)) return [];
-  return node.wires.map((port) =>
-    Array.isArray(port) ? port.filter((target): target is string => typeof target === "string") : [],
-  );
+/** Deep-removes every `credentials` property, wherever it sits in the payload. */
+function deepStripCredentials(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => deepStripCredentials(item));
+  if (value !== null && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "credentials") continue;
+      copy[key] = deepStripCredentials(entry);
+    }
+    return copy;
+  }
+  return value;
+}
+
+/** Output port targets, with link-out `links` surfaced as an adjacency port. */
+function portTargets(node: NodeRedNode): string[][] {
+  const ports = Array.isArray(node.wires)
+    ? node.wires.map((port) =>
+        Array.isArray(port) ? port.filter((target): target is string => typeof target === "string") : [],
+      )
+    : [];
+  const links = Array.isArray(node.links)
+    ? node.links.filter((target): target is string => typeof target === "string")
+    : [];
+  if (links.length === 0) return ports;
+  if (ports.every((targets) => targets.length === 0)) return [links];
+  return [...ports, links];
 }
 
 interface WireEdge {
@@ -150,7 +171,7 @@ interface WireEdge {
 function collectEdges(nodes: NodeRedNode[]): WireEdge[] {
   const edges: WireEdge[] = [];
   for (const node of [...nodes].sort((a, b) => a.id.localeCompare(b.id))) {
-    wireTargets(node).forEach((targets, port) => {
+    portTargets(node).forEach((targets, port) => {
       for (const to of targets) edges.push({ from: node.id, port, to });
     });
   }
@@ -222,7 +243,7 @@ function keyConfig(node: NodeRedNode): Record<string, unknown> {
 function referencedConfigIds(node: NodeRedNode, configIds: Set<string>): Array<Record<string, unknown>> {
   const refs: Array<Record<string, unknown>> = [];
   for (const [field, value] of Object.entries(node)) {
-    if (["id", "z", "type", "name", "credentials", "wires"].includes(field)) continue;
+    if (["id", "z", "type", "name", "credentials", "wires", "links"].includes(field)) continue;
     if (typeof value === "string" && configIds.has(value)) refs.push({ field, id: value });
   }
   return refs;
@@ -230,38 +251,66 @@ function referencedConfigIds(node: NodeRedNode, configIds: Set<string>): Array<R
 
 const SEARCH_FIELDS = ["name", "func", "initialize", "finalize", "topic", "property"] as const;
 
-function buildMatcher(query: string): (text: string) => boolean {
+const REGEX_FIELD_LIMIT = 20_000;
+// shortcut: heuristic ReDoS guard rejects nested quantifiers and backreferences only;
+// upgrade to RE2 or a worker with a timeout if untrusted patterns are run at scale.
+const UNSAFE_REGEX_PATTERNS = [/\([^)]*[+*{][^)]*\)[+*{]/, /\\[1-9]/];
+
+interface Matcher {
+  test(text: string): boolean;
+  matchingLine(text: string): string | undefined;
+}
+
+function buildMatcher(query: string): Matcher {
   const regexLiteral = /^\/(.+)\/([dgimsuy]*)$/.exec(query);
   if (regexLiteral) {
+    const source = regexLiteral[1];
+    if (UNSAFE_REGEX_PATTERNS.some((pattern) => pattern.test(source))) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        "search regex too complex: nested quantifiers and backreferences are rejected",
+        { query },
+      );
+    }
     let pattern: RegExp;
     try {
-      pattern = new RegExp(regexLiteral[1], regexLiteral[2].replaceAll("g", ""));
+      // Drop g and y so matching is stateless and never order-dependent.
+      pattern = new RegExp(source, regexLiteral[2].replace(/[gy]/g, ""));
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new McpError("ERR_SCHEMA_VALIDATION", `Invalid regex in search query: ${detail}`, {
         query,
       });
     }
-    return (text) => pattern.test(text);
+    const test = (text: string): boolean => pattern.test(text.slice(0, REGEX_FIELD_LIMIT));
+    return {
+      test,
+      matchingLine: (text) => text.split(/\r?\n/).find((candidate) => test(candidate)),
+    };
   }
   const needle = query.toLowerCase();
-  return (text) => text.toLowerCase().includes(needle);
+  const test = (text: string): boolean => text.toLowerCase().includes(needle);
+  return {
+    test,
+    matchingLine: (text) => text.split(/\r?\n/).find((candidate) => candidate.toLowerCase().includes(needle)),
+  };
 }
 
-function snippetFor(text: string, query: string): string {
-  const line = text
-    .split(/\r?\n/)
-    .find((candidate) =>
-      query.startsWith("/") ? true : candidate.toLowerCase().includes(query.toLowerCase()),
-    );
-  return (line ?? text.split(/\r?\n/)[0] ?? "").trim().slice(0, 120);
+function snippetFor(text: string, matcher: Matcher): string {
+  const line = matcher.matchingLine(text) ?? text.split(/\r?\n/)[0] ?? "";
+  return line.trim().slice(0, 120);
 }
 
-const SENSITIVE_KEY = /(pass(word)?|secret|token|auth|credential|api[-_]?key|private[-_]?key|salt|hash)/i;
+const SENSITIVE_KEY =
+  /(pass(word)?|secret|token|auth|credential|api[-_]?key|access[-_]?key|private|key$|[-_]key|salt|hash|cert|signing|connection[-_]?string|dsn)/i;
+const CREDENTIAL_URL = /^([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/i;
 
 function redactSecrets(value: unknown, key?: string): unknown {
   if (key !== undefined && SENSITIVE_KEY.test(key)) return "[redacted]";
   if (Array.isArray(value)) return value.map((item) => redactSecrets(item));
+  if (typeof value === "string") {
+    return value.replace(CREDENTIAL_URL, "$1[redacted]@");
+  }
   if (value !== null && typeof value === "object") {
     const copy: Record<string, unknown> = {};
     for (const [entryKey, entryValue] of Object.entries(value)) {
@@ -341,7 +390,13 @@ export function registerInspectTools(
         const header = flowHeader(flow, protectedIds);
 
         if (format === "json") {
-          return { flow: header, format, nodes: members.map(stripCredentials) };
+          return {
+            flow: deepStripCredentials(flow),
+            format,
+            nodes: [...members]
+              .sort((a, b) => a.id.localeCompare(b.id))
+              .map((node) => deepStripCredentials(node)),
+          };
         }
         const edges = collectEdges(members);
         if (format === "graph") {
@@ -365,7 +420,7 @@ export function registerInspectTools(
           ...(typeof node.name === "string" && node.name !== "" ? { name: node.name } : {}),
           key: keyConfig(node),
           in: incoming.get(node.id) ?? [],
-          out: wireTargets(node).map((targets, port) => ({ port, to: targets })),
+          out: portTargets(node).map((targets, port) => ({ port, to: targets })),
         }));
         return { flow: header, format, nodes };
       }),
@@ -409,7 +464,7 @@ export function registerInspectTools(
           credentials_set: credentialFlags(node),
           config: stripCredentials(node),
           in_wires: incoming,
-          out_wires: wireTargets(node).map((targets, port) => ({ port, to: targets })),
+          out_wires: portTargets(node).map((targets, port) => ({ port, to: targets })),
           referenced_configs: referenced,
         };
       }),
@@ -426,7 +481,7 @@ export function registerInspectTools(
     },
     (args) =>
       invoke(async () => {
-        const matchesQuery = buildMatcher(args.query);
+        const matcher = buildMatcher(args.query);
         const { flows } = await getClient().getFlows();
         const matches: Array<Record<string, unknown>> = [];
         for (const node of [...flows].sort((a, b) => a.id.localeCompare(b.id))) {
@@ -437,9 +492,9 @@ export function registerInspectTools(
           for (const field of SEARCH_FIELDS) {
             const value = node[field];
             if (typeof value !== "string" || value === "") continue;
-            if (!matchesQuery(value)) continue;
+            if (!matcher.test(value)) continue;
             matchedFields.push(field);
-            if (snippets[field] === undefined) snippets[field] = snippetFor(value, args.query);
+            if (snippets[field] === undefined) snippets[field] = snippetFor(value, matcher);
           }
           if (matchedFields.length === 0) continue;
           matches.push({
