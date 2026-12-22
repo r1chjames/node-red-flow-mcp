@@ -199,7 +199,7 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
 
   const protectedTabIds = new Set<string>();
   for (const id of touchedTabIds) {
-    const tab = tabs.get(id);
+    const tab = tabs.get(id) ?? baseById.get(id);
     if (tab && isProtectedTab(tab, options)) protectedTabIds.add(id);
   }
   for (const fanout of subflow_fanout) {

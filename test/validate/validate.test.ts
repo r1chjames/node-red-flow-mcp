@@ -332,6 +332,15 @@ describe("validateDraft hard errors", () => {
       {},
     );
     expect(codes(configNodeHost)).not.toContain("ERR_CONFIG_REF_MISSING");
+
+    const configNodeTls = validateDraft(
+      makeDraft([
+        tab("t1"),
+        { id: "cfg", type: "mqtt-broker", broker: "localhost", tls: "ghost", credentials: { user: "u" } },
+      ]),
+      {},
+    );
+    expect(codes(configNodeTls)).toContain("ERR_CONFIG_REF_MISSING");
   });
 
   it("reports ERR_CREDENTIAL_RISK for empty/blank credentials and delete+recreate", () => {

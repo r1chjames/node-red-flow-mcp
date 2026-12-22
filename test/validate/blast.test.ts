@@ -138,6 +138,14 @@ describe("computeBlastRadius", () => {
     expect(iterable.protected_flow).toBe(true);
   });
 
+  it("flags a removed protected tab from base_flows as protected", () => {
+    const base: NodeRedNode[] = [tab("heat", "Heating")];
+    const blast = computeBlastRadius(makeDraft([tab("t2", "Keep")]), { base_flows: base });
+    expect(blast.touched_tab_ids).toEqual(["heat", "t2"]);
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toEqual(["heat"]);
+  });
+
   it("reports a removed tab from base_flows in touched tabs with its base label", () => {
     const base: NodeRedNode[] = [tab("t1", "Old Tab"), tab("t2", "Keep")];
     const draft = makeDraft([tab("t2", "Keep")]);

@@ -412,8 +412,9 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
       for (const [field, def] of configDefaults) {
         checkConfigRef(node, field, def.config_type as string, byId, errors);
       }
-    } else if (!configNode) {
+    } else {
       for (const [field, configType] of FALLBACK_CONFIG_REFS) {
+        if (configType === node.type) continue;
         checkConfigRef(node, field, configType, byId, errors);
       }
     }
