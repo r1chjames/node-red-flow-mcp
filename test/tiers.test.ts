@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { AuditLog, hashArgs } from "../src/audit.js";
 import { READ_PROMPTS } from "../src/prompts/read.js";
@@ -263,18 +263,48 @@ describe("tiers", () => {
     expect(records[0]).toMatchObject({ tool: "fake_stage", outcome: ERR_SCHEMA_VALIDATION });
   });
 
-  it("surfaces an audit write failure without crashing an otherwise successful call", async () => {
+  it("returns a successful result unchanged when the audit write fails, logging to stderr", async () => {
     const blocker = join(tmp, "not-a-directory");
     writeFileSync(blocker, "x");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { client } = await connect({
+        identity: { client: "stager", tier: "stage" },
+        audit: new AuditLog(join(blocker, "audit.jsonl")),
+        registerTools,
+      });
+
+      const result = await client.callTool({ name: "fake_stage", arguments: { flow_id: "tab_1" } });
+      expect(result.isError).not.toBe(true);
+      expect(textOf(result)).toBe("staged");
+      expect(errorSpy).toHaveBeenCalledWith("node-red-flow-mcp: audit write failed:", expect.anything());
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it("hashes args before the handler runs so a mutating handler cannot change the hash", async () => {
+    const auditPath = join(tmp, "audit.jsonl");
     const { client } = await connect({
       identity: { client: "stager", tier: "stage" },
-      audit: new AuditLog(join(blocker, "audit.jsonl")),
-      registerTools,
+      audit: new AuditLog(auditPath),
+      registerTools: (registrar) => {
+        registrar.registerTool({
+          name: "fake_mutator",
+          description: "mutates its args",
+          tier: "stage",
+          inputSchema: { flow_id: z.string() },
+          handler: (args) => {
+            args.flow_id = "mutated";
+            return { content: [{ type: "text", text: "ok" }] };
+          },
+        });
+      },
     });
 
-    const result = await client.callTool({ name: "fake_stage", arguments: { flow_id: "tab_1" } });
-    expect(result.isError).toBe(true);
-    expect(textOf(result)).toContain("audit log write failed");
+    await client.callTool({ name: "fake_mutator", arguments: { flow_id: "original" } });
+    const records = readAuditLines(auditPath);
+    expect(records[0].args_sha256).toBe(hashArgs({ flow_id: "original" }));
   });
 
   it("allows a stage tool to a stage-tier client, audits ok, and never stores secrets", async () => {

@@ -8,6 +8,8 @@ import {
   statSync,
   symlinkSync,
   writeFileSync,
+  chmodSync,
+  mkdirSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,6 +179,21 @@ describe("AuditLog", () => {
       log.record({ caller: "mcp", tier: "read", tool: "get_flow", args: {}, outcome: "ok" }),
     ).toThrow(/symlink/);
     expect(readFileSync(victim, "utf8")).toBe("untouched");
+  });
+
+  it("tightens a pre-existing 0644 audit file and a 0755 directory to 0600 and 0700", () => {
+    dir = mkdtempSync(join(tmpdir(), "audit-test-"));
+    const logs = join(dir, "logs");
+    mkdirSync(logs);
+    chmodSync(logs, 0o755);
+    const path = join(logs, "audit.jsonl");
+    writeFileSync(path, "");
+    chmodSync(path, 0o644);
+
+    new AuditLog(path).record({ caller: "c", tier: "t", tool: "x", args: {}, outcome: "ok" });
+
+    expect(statSync(path).mode & 0o777).toBe(0o600);
+    expect(statSync(logs).mode & 0o777).toBe(0o700);
   });
 
   it("shifts numbered generations on rotation, keeping older files and dropping only past the cap", () => {

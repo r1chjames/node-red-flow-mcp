@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   lstatSync,
   mkdirSync,
   openSync,
@@ -26,6 +28,7 @@ export interface AuditFields {
   tier: string;
   tool: string;
   args: unknown;
+  argsHash?: string;
   outcome: string;
 }
 
@@ -90,13 +93,16 @@ export class AuditLog {
       caller: fields.caller,
       tier: fields.tier,
       tool: fields.tool,
-      args_sha256: hashArgs(fields.args),
+      args_sha256: fields.argsHash ?? hashArgs(fields.args),
       outcome: fields.outcome,
     };
     const line = `${JSON.stringify(record)}\n`;
     const bytes = Buffer.byteLength(line);
 
     mkdirSync(dirname(this.path), { recursive: true, mode: 0o700 });
+    // Mode only applies on creation, and chmod'ing "." would change the cwd's own perms.
+    const dir = dirname(this.path);
+    if (dir !== ".") chmodSync(dir, 0o700);
     const size = auditFileSize(this.path);
     if (size > 0 && size + bytes > this.maxBytes) {
       this.rotate();
@@ -105,6 +111,7 @@ export class AuditLog {
     const flags = constants.O_APPEND | constants.O_CREAT | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
     const fd = openSync(this.path, flags, 0o600);
     try {
+      fchmodSync(fd, 0o600);
       writeSync(fd, line);
     } finally {
       closeSync(fd);

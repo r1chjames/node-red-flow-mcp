@@ -5,7 +5,7 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z, type ZodRawShape } from "zod";
-import { AuditLog } from "./audit.js";
+import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { registerReadPrompts } from "./prompts/read.js";
 import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
@@ -36,7 +36,7 @@ export interface CreateMcpServerOptions {
   identity?: ClientIdentity;
   audit?: AuditLog;
   registry?: ToolRegistry;
-  registerTools?: (registrar: ToolRegistrar, context: ServerContext) => void;
+  registerTools?: RegisterTools;
 }
 
 export interface TieredToolDefinition {
@@ -83,6 +83,8 @@ function registerTieredTool(
   const permissiveSchema = z.object({}).passthrough();
   const run = async (rawArgs: unknown): Promise<CallToolResult> => {
     const args = (rawArgs ?? {}) as Record<string, unknown>;
+    // Hashed before the handler runs so a handler mutating its args cannot change the audit hash.
+    const argsHash = hashArgs(args);
     let outcome = "error";
     let result: CallToolResult | undefined;
     let thrown: unknown;
@@ -124,26 +126,23 @@ function registerTieredTool(
       }
     }
 
-    let auditFailure: unknown;
     try {
       context.audit.record({
         caller: context.identity.client,
         tier: context.identity.tier,
         tool: definition.name,
         args,
+        argsHash,
         outcome,
       });
     } catch (err) {
-      auditFailure = err;
+      // A failed audit write must never mask the tool's own result.
+      console.error("node-red-flow-mcp: audit write failed:", err);
     }
 
     if (didThrow) throw thrown;
     if (result === undefined) {
       throw new Error(`tool "${definition.name}" produced no result`);
-    }
-    if (auditFailure !== undefined && !result.isError) {
-      const message = auditFailure instanceof Error ? auditFailure.message : String(auditFailure);
-      return { isError: true, content: [{ type: "text", text: `audit log write failed: ${message}` }] };
     }
     return result;
   };
@@ -176,11 +175,14 @@ export function loadClientsFromEnv(env: NodeJS.ProcessEnv = process.env): Client
   return ClientStore.loadFile(file);
 }
 
+type RegisterTools = (registrar: ToolRegistrar, context: ServerContext) => void;
+
 async function handle(
   req: IncomingMessage,
   res: ServerResponse,
   clients: ClientStore,
   audit: AuditLog,
+  registerTools?: RegisterTools,
 ): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
 
@@ -214,7 +216,7 @@ async function handle(
     return;
   }
 
-  const server = createMcpServer({ identity, audit });
+  const server = createMcpServer({ identity, audit, registerTools });
   // Stateless transport, one per request (same shape as chit's /mcp):
   // sessionIdGenerator undefined means no session id is handed out.
   const transport = new StreamableHTTPServerTransport({
@@ -233,7 +235,8 @@ async function handle(
       size += buf.length;
       if (size > MAX_BODY_BYTES) {
         res.writeHead(413, { "content-type": "text/plain", connection: "close" }).end("payload too large");
-        req.destroy();
+        // Drain instead of req.destroy(): destroying here can RST the socket before the 413 flushes.
+        req.resume();
         return;
       }
       chunks.push(buf);
@@ -246,11 +249,14 @@ async function handle(
   await transport.handleRequest(req, res, body);
 }
 
-export async function startHttpServer(port = Number(process.env.PORT ?? 3000)): Promise<Server> {
+export async function startHttpServer(
+  port = Number(process.env.PORT ?? 3000),
+  registerTools?: RegisterTools,
+): Promise<Server> {
   const clients = loadClientsFromEnv();
   const audit = AuditLog.fromEnv();
   const http = createServer((req, res) => {
-    handle(req, res, clients, audit).catch((err: unknown) => {
+    handle(req, res, clients, audit, registerTools).catch((err: unknown) => {
       console.error("node-red-flow-mcp: request failed:", err);
       if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain" }).end("internal error");
       else res.destroy();

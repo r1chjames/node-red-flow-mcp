@@ -3,8 +3,10 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createMcpServer, startHttpServer } from "../src/server.js";
 
 describe("http server", () => {
@@ -60,6 +62,33 @@ describe("http server", () => {
       body: JSON.stringify({ pad: "x".repeat(1024 * 1024) }),
     });
     expect(res.status).toBe(413);
+  });
+
+  it("exposes tools registered through the startHttpServer hook over /mcp", async () => {
+    http = await startHttpServer(0, (registrar) => {
+      registrar.registerTool({
+        name: "http_ping",
+        description: "registered for the HTTP transport",
+        tier: "read",
+        inputSchema: { note: z.string() },
+        handler: (args) => ({ content: [{ type: "text", text: `pong:${String(args.note)}` }] }),
+      });
+    });
+    const { port } = http.address() as AddressInfo;
+
+    const client = new Client({ name: "http-test-client", version: "0.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { authorization: "Bearer test-token" } },
+    });
+    await client.connect(transport);
+    try {
+      const listed = await client.listTools();
+      expect(listed.tools.map((tool) => tool.name)).toEqual(["http_ping"]);
+      const called = await client.callTool({ name: "http_ping", arguments: { note: "hi" } });
+      expect(called.content).toEqual([{ type: "text", text: "pong:hi" }]);
+    } finally {
+      await client.close();
+    }
   });
 
   it("registers no tools without a registerTools callback, so it is read-only by default", async () => {
