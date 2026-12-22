@@ -1,13 +1,30 @@
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import { createMcpServer, startHttpServer } from "../src/server.js";
 
-describe("bootstrap server", () => {
+describe("http server", () => {
   let http: Awaited<ReturnType<typeof startHttpServer>> | undefined;
+  let tmp: string;
+
+  beforeEach(() => {
+    tmp = mkdtempSync(join(tmpdir(), "server-test-"));
+    const clients = join(tmp, "clients.json");
+    writeFileSync(clients, JSON.stringify([{ token: "test-token", client: "test", tier: "read" }]));
+    process.env.MCP_CLIENTS_FILE = clients;
+    process.env.AUDIT_LOG_PATH = join(tmp, "audit.jsonl");
+  });
 
   afterEach(async () => {
+    delete process.env.MCP_CLIENTS_FILE;
+    delete process.env.AUDIT_LOG_PATH;
+    rmSync(tmp, { recursive: true, force: true });
     if (!http) return;
     await new Promise((resolve) => http?.close(resolve));
     http = undefined;
@@ -32,26 +49,56 @@ describe("bootstrap server", () => {
     await expect(startHttpServer(port)).rejects.toThrow(/EADDRINUSE/);
   });
 
-  it("answers 413 to a POST body over 1 MiB to /mcp", async () => {
+  it("answers 413 to a POST /mcp body over 1 MiB with a valid bearer token", async () => {
     http = await startHttpServer(0);
     const { port } = http.address() as AddressInfo;
 
     const res = await fetch(`http://127.0.0.1:${port}/mcp`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        authorization: "Bearer test-token",
+        "content-type": "application/json",
+      },
       body: JSON.stringify({ pad: "x".repeat(1024 * 1024) }),
     });
     expect(res.status).toBe(413);
   });
 
-  it("registers no tools yet, so it is read-only by default", async () => {
+  it("exposes tools registered through the startHttpServer hook over /mcp", async () => {
+    http = await startHttpServer(0, (registrar) => {
+      registrar.registerTool({
+        name: "http_ping",
+        description: "registered for the HTTP transport",
+        tier: "read",
+        inputSchema: { note: z.string() },
+        handler: (args) => ({ content: [{ type: "text", text: `pong:${String(args.note)}` }] }),
+      });
+    });
+    const { port } = http.address() as AddressInfo;
+
+    const client = new Client({ name: "http-test-client", version: "0.0.0" });
+    const transport = new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), {
+      requestInit: { headers: { authorization: "Bearer test-token" } },
+    });
+    await client.connect(transport);
+    try {
+      const listed = await client.listTools();
+      expect(listed.tools.map((tool) => tool.name)).toEqual(["http_ping"]);
+      const called = await client.callTool({ name: "http_ping", arguments: { note: "hi" } });
+      expect(called.content).toEqual([{ type: "text", text: "pong:hi" }]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it("registers no tools without a registerTools callback, so it is read-only by default", async () => {
     const server = createMcpServer();
     const client = new Client({ name: "test-client", version: "0.0.0" });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
 
-    // No tools are registered in the bootstrap stub, so the server advertises no
-    // tool capability and a tools/list call is refused outright.
+    // No tools are registered, so the server advertises no tool capability and a
+    // tools/list call is refused outright.
     expect(client.getServerCapabilities()?.tools).toBeUndefined();
     await expect(client.listTools()).rejects.toThrow("Method not found");
 

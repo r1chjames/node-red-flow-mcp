@@ -4,13 +4,37 @@ An MCP sidecar for LLM-driven Node-RED flow authoring and administration. It tur
 plain-English flow requirement into a validated, auto-laid-out, diffable and reversible
 change instead of a hand edit of `/data/flows.json`.
 
-This repository is at the bootstrap stage: the TypeScript skeleton, `/mcp` + `/healthz`
-stub and stdio entry exist, with no tools registered yet.
+The MCP shell is in place: per-client bearer tokens mapped to `read`/`stage`/`deploy`/
+`admin` tiers, a shared tool tier registry with `ERR_TIER_FORBIDDEN` refusals, an
+append-only JSONL audit log, and read-tier prompts. Node-RED tool modules land in later
+milestones.
 
 - [`SPEC.md`](SPEC.md) — v1 design: six-stage authoring loop, tool tables with tiers,
   safety invariants, error taxonomy and `$ref` draft model.
 - [`AGENTS.md`](AGENTS.md) — how to work in this repository, including the hot-file
   list and the no-Docker-in-the-dev-pod rule.
+
+## Configuration
+
+| Variable              | Default           | Purpose                                                                                                            |
+| --------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `MCP_TRANSPORT`       | `http`            | `http`, `stdio`, `both` or `none`. `none` and unknown values refuse to start. `--stdio` overrides it to `stdio`.   |
+| `MCP_CLIENTS_FILE`    | required for HTTP | JSON file of bearer tokens and tiers. Startup fails fast when it is missing, unreadable or invalid.                |
+| `AUDIT_LOG_PATH`      | `audit.jsonl`     | Append-only JSONL audit log; arguments are stored only as a SHA-256 hash.                                          |
+| `AUDIT_LOG_MAX_BYTES` | `5242880`         | Rotates the audit log to numbered `.1`, `.2`, … before a record would exceed this size (up to 5 kept generations). |
+| `PORT`                | `3000`            | HTTP listen port for `/mcp` and `/healthz`.                                                                        |
+
+A minimal `clients.json` (keep it out of git and mount it into the sidecar):
+
+```json
+[
+  { "token": "replace-me-read-token", "client": "explorer", "tier": "read" },
+  { "token": "replace-me-stage-token", "client": "author", "tier": "stage" }
+]
+```
+
+Tokens must be unique and non-empty; tiers must be one of `read`, `stage`, `deploy`,
+`admin`. Tokenless stdio is `read`.
 
 ## Quickstart
 
@@ -20,7 +44,7 @@ npm run typecheck
 npm run lint
 npm test          # unit tests only, zero Docker
 npm run build
-npm start         # Streamable HTTP on :3000 (/mcp, /healthz)
+MCP_CLIENTS_FILE=./clients.json npm start   # Streamable HTTP on :3000 (/mcp, /healthz)
 npm run start:stdio
 ```
 

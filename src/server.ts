@@ -3,23 +3,192 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z, type ZodRawShape } from "zod";
+import { AuditLog, hashArgs } from "./audit.js";
+import { ClientStore, type ClientIdentity } from "./auth.js";
+import { registerReadPrompts } from "./prompts/read.js";
+import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   name: string;
   version: string;
 };
 
+export const ERR_SCHEMA_VALIDATION = "ERR_SCHEMA_VALIDATION";
+
 export const SERVER_NAME = pkg.name;
 export const SERVER_VERSION = pkg.version;
 
-// Bootstrap stub: no tools yet. Read-tier inspection tools land first (M1); the
-// bearer-token -> tier gate and audit log land in #13. Until then the server exposes
-// no write path of any kind.
-export function createMcpServer(): McpServer {
-  return new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+export const STDIO_IDENTITY: ClientIdentity = { client: "stdio", tier: "read" };
+
+export interface ServerContext {
+  identity: ClientIdentity;
+  audit: AuditLog;
+  registry: ToolRegistry;
 }
 
-async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
+export interface ToolRegistrar {
+  registerTool(definition: TieredToolDefinition): void;
+}
+
+export interface CreateMcpServerOptions {
+  identity?: ClientIdentity;
+  audit?: AuditLog;
+  registry?: ToolRegistry;
+  registerTools?: RegisterTools;
+}
+
+export interface TieredToolDefinition {
+  name: string;
+  description: string;
+  tier: Tier;
+  inputSchema?: ZodRawShape;
+  handler: (
+    args: Record<string, unknown>,
+    context: ServerContext,
+  ) => CallToolResult | Promise<CallToolResult>;
+}
+
+function resultOutcome(result: CallToolResult): string {
+  if (!result.isError) return "ok";
+  const firstText = result.content?.find((item) => item.type === "text");
+  if (!firstText || firstText.type !== "text") return "error";
+  try {
+    const parsed: unknown = JSON.parse(firstText.text);
+    if (typeof parsed === "object" && parsed !== null && "code" in parsed) {
+      const code = (parsed as { code?: unknown }).code;
+      if (typeof code === "string" && code.startsWith("ERR_")) return code;
+    }
+  } catch {
+    // Non-JSON error content still records as a generic error outcome.
+  }
+  return "error";
+}
+
+function errorResult(payload: Record<string, unknown>): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
+}
+
+function registerTieredTool(
+  server: McpServer,
+  context: ServerContext,
+  definition: TieredToolDefinition,
+): void {
+  context.registry.register(definition.name, definition.tier);
+  const validate = definition.inputSchema ? z.object(definition.inputSchema) : undefined;
+  // The SDK parses declared input schemas before invoking the callback, which would
+  // turn a forbidden caller's malformed args into a schema error instead of a tier
+  // refusal. Register permissively and enforce tier, audit and zod validation here.
+  const permissiveSchema = z.object({}).passthrough();
+  const run = async (rawArgs: unknown): Promise<CallToolResult> => {
+    const args = (rawArgs ?? {}) as Record<string, unknown>;
+    let argsHash: string | undefined;
+    let outcome = "error";
+    let result: CallToolResult | undefined;
+    let thrown: unknown;
+    let didThrow = false;
+
+    try {
+      context.registry.require(definition.name, context.identity.tier);
+      // Hashed before the handler runs so a handler mutating its args cannot change the audit hash.
+      try {
+        argsHash = hashArgs(args);
+      } catch {
+        argsHash = hashArgs("[unhashable]");
+      }
+      if (validate) {
+        const parsed = validate.safeParse(args);
+        if (!parsed.success) {
+          outcome = ERR_SCHEMA_VALIDATION;
+          result = errorResult({
+            code: ERR_SCHEMA_VALIDATION,
+            tool: definition.name,
+            message: `invalid arguments for tool "${definition.name}"`,
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
+          });
+        } else {
+          result = await definition.handler(parsed.data, context);
+          outcome = resultOutcome(result);
+        }
+      } else {
+        result = await definition.handler(args, context);
+        outcome = resultOutcome(result);
+      }
+    } catch (err) {
+      if (err instanceof TierForbiddenError) {
+        outcome = ERR_TIER_FORBIDDEN;
+        result = errorResult({
+          code: ERR_TIER_FORBIDDEN,
+          tool: err.tool,
+          required_tier: err.required,
+          caller_tier: err.callerTier,
+          message: err.message,
+        });
+      } else {
+        didThrow = true;
+        thrown = err;
+      }
+    }
+
+    try {
+      context.audit.record({
+        caller: context.identity.client,
+        tier: context.identity.tier,
+        tool: definition.name,
+        args,
+        argsHash,
+        outcome,
+      });
+    } catch (err) {
+      // A failed audit write must never mask the tool's own result.
+      console.error("node-red-flow-mcp: audit write failed:", err);
+    }
+
+    if (didThrow) throw thrown;
+    if (result === undefined) {
+      throw new Error(`tool "${definition.name}" produced no result`);
+    }
+    return result;
+  };
+  server.registerTool(
+    definition.name,
+    { description: definition.description, inputSchema: permissiveSchema },
+    run,
+  );
+}
+
+export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer {
+  const identity = options.identity ?? STDIO_IDENTITY;
+  const audit = options.audit ?? AuditLog.fromEnv();
+  const registry = options.registry ?? new ToolRegistry();
+  const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
+  const context: ServerContext = { identity, audit, registry };
+  const registrar: ToolRegistrar = {
+    registerTool: (definition) => registerTieredTool(server, context, definition),
+  };
+  registerReadPrompts(server, identity.tier);
+  options.registerTools?.(registrar, context);
+  return server;
+}
+
+export function loadClientsFromEnv(env: NodeJS.ProcessEnv = process.env): ClientStore {
+  const file = env.MCP_CLIENTS_FILE;
+  if (!file) {
+    throw new Error("node-red-flow-mcp: MCP_CLIENTS_FILE is required to start the HTTP transport");
+  }
+  return ClientStore.loadFile(file);
+}
+
+type RegisterTools = (registrar: ToolRegistrar, context: ServerContext) => void;
+
+async function handle(
+  req: IncomingMessage,
+  res: ServerResponse,
+  clients: ClientStore,
+  audit: AuditLog,
+  registerTools?: RegisterTools,
+): Promise<void> {
   const url = new URL(req.url ?? "/", "http://localhost");
 
   if (req.method === "GET" && url.pathname === "/healthz") {
@@ -41,7 +210,18 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
 
   const MAX_BODY_BYTES = 1024 * 1024;
 
-  const server = createMcpServer();
+  const identity = clients.authorizeRequest(req);
+  if (!identity) {
+    res
+      .writeHead(401, {
+        "content-type": "application/json",
+        "www-authenticate": 'Bearer realm="mcp"',
+      })
+      .end(JSON.stringify({ error: "unauthorized", message: "missing or invalid bearer token" }));
+    return;
+  }
+
+  const server = createMcpServer({ identity, audit, registerTools });
   // Stateless transport, one per request (same shape as chit's /mcp):
   // sessionIdGenerator undefined means no session id is handed out.
   const transport = new StreamableHTTPServerTransport({
@@ -55,16 +235,22 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   try {
     const chunks: Buffer[] = [];
     let size = 0;
+    let oversized = false;
     for await (const chunk of req) {
       const buf = chunk as Buffer;
       size += buf.length;
+      // Drain the rest of an oversized body instead of leaving the loop, which would
+      // destroy the socket and can RST before the 413 flushes.
+      if (oversized) continue;
       if (size > MAX_BODY_BYTES) {
+        oversized = true;
+        chunks.length = 0;
         res.writeHead(413, { "content-type": "text/plain", connection: "close" }).end("payload too large");
-        req.destroy();
-        return;
+        continue;
       }
       chunks.push(buf);
     }
+    if (oversized) return;
     body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
   } catch {
     res.writeHead(400).end("invalid json");
@@ -73,9 +259,14 @@ async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> 
   await transport.handleRequest(req, res, body);
 }
 
-export function startHttpServer(port = Number(process.env.PORT ?? 3000)): Promise<Server> {
+export async function startHttpServer(
+  port = Number(process.env.PORT ?? 3000),
+  registerTools?: RegisterTools,
+): Promise<Server> {
+  const clients = loadClientsFromEnv();
+  const audit = AuditLog.fromEnv();
   const http = createServer((req, res) => {
-    handle(req, res).catch((err: unknown) => {
+    handle(req, res, clients, audit, registerTools).catch((err: unknown) => {
       console.error("node-red-flow-mcp: request failed:", err);
       if (!res.headersSent) res.writeHead(500, { "content-type": "text/plain" }).end("internal error");
       else res.destroy();
