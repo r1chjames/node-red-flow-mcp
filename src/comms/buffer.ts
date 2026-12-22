@@ -43,22 +43,51 @@ interface StoredEvent extends CommsEvent {
   seq: number;
 }
 
-function measureBytes(topic: string, data: Record<string, unknown>): number {
-  let serialized: string;
+function stringifyForSize(data: unknown): string {
   try {
-    serialized = JSON.stringify(data) ?? "";
+    return JSON.stringify(data) ?? "";
   } catch {
-    serialized = String(data);
+    const seen = new WeakSet<object>();
+    try {
+      return (
+        JSON.stringify(data, (_key, value: unknown) => {
+          if (value !== null && typeof value === "object") {
+            if (seen.has(value)) return "[Circular]";
+            seen.add(value);
+          }
+          return value;
+        }) ?? ""
+      );
+    } catch {
+      return String(data);
+    }
   }
-  return Buffer.byteLength(topic, "utf8") + Buffer.byteLength(serialized, "utf8");
+}
+
+function measureBytes(topic: string, data: Record<string, unknown>): number {
+  return Buffer.byteLength(topic, "utf8") + Buffer.byteLength(stringifyForSize(data), "utf8");
+}
+
+function cloneValue(value: unknown, seen: WeakMap<object, unknown>): unknown {
+  if (value === null || typeof value !== "object") return value;
+  const existing = seen.get(value);
+  if (existing !== undefined) return existing;
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    seen.set(value, copy);
+    for (const item of value) copy.push(cloneValue(item, seen));
+    return copy;
+  }
+  const copy: Record<string, unknown> = {};
+  seen.set(value, copy);
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    copy[key] = cloneValue(entry, seen);
+  }
+  return copy;
 }
 
 function cloneData(data: Record<string, unknown>): Record<string, unknown> {
-  try {
-    return JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
-  } catch {
-    return { ...data };
-  }
+  return cloneValue(data, new WeakMap<object, unknown>()) as Record<string, unknown>;
 }
 
 export class CommsRingBuffer {

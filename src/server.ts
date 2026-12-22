@@ -312,10 +312,29 @@ export async function startHttpServer(
   });
 }
 
+/** Stops the shared /comms client when stdio stdin ends or closes; idempotent cleanup. */
+export function watchStdinShutdown(
+  stream: Pick<NodeJS.ReadableStream, "on" | "off"> = process.stdin,
+): () => void {
+  let stopped = false;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    stream.off("end", stop);
+    stream.off("close", stop);
+    stopSharedCommsClient();
+  };
+  stream.on("end", stop);
+  stream.on("close", stop);
+  return stop;
+}
+
 export async function startStdio(registerTools?: RegisterTools): Promise<void> {
   const server = createMcpServer({ registerTools });
   const transport = new StdioServerTransport();
-  // Release the shared /comms socket when the stdio transport closes.
-  transport.onclose = () => stopSharedCommsClient();
+  // Release the shared /comms socket on transport close or stdin EOF (SDK transport
+  // does not fire onclose for stdin end/close on its own).
+  const stop = watchStdinShutdown();
+  transport.onclose = stop;
   await server.connect(transport);
 }

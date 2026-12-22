@@ -1,4 +1,5 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { EventEmitter } from "node:events";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -8,7 +9,13 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AuditLog } from "../../src/audit.js";
 import { CommsRingBuffer, type CommsCategory } from "../../src/comms/buffer.js";
 import { CommsAuthError, type CommsState } from "../../src/comms/client.js";
-import { createMcpServer, STDIO_IDENTITY, type ServerContext, type ToolRegistrar } from "../../src/server.js";
+import {
+  createMcpServer,
+  STDIO_IDENTITY,
+  watchStdinShutdown,
+  type ServerContext,
+  type ToolRegistrar,
+} from "../../src/server.js";
 import { ToolRegistry } from "../../src/tiers.js";
 import {
   registerCommsTools,
@@ -450,5 +457,18 @@ describe("comms error handling", () => {
     expect(fake.stopCalls).toBe(1);
     stopSharedCommsClient();
     expect(fake.stopCalls).toBe(1);
+  });
+
+  it("stops the shared client once when stdio stdin ends or closes", () => {
+    const { client: fake } = makeClient();
+    setSharedCommsClient(fake);
+    const stream = new EventEmitter();
+    watchStdinShutdown(stream as unknown as Pick<NodeJS.ReadableStream, "on" | "off">);
+    stream.emit("end");
+    expect(fake.stopCalls).toBe(1);
+    stream.emit("close");
+    expect(fake.stopCalls).toBe(1);
+    expect(stream.listenerCount("end")).toBe(0);
+    expect(stream.listenerCount("close")).toBe(0);
   });
 });

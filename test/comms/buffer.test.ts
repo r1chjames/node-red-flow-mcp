@@ -95,6 +95,28 @@ describe("oversized single event", () => {
     expect(stats.categories.debug.dropped).toBe(1);
     expect(buffer.snapshot()).toEqual([]);
   });
+
+  it("handles circular data in byte accounting and snapshot cloning", () => {
+    const data: Record<string, unknown> = { msg: "loop" };
+    data.self = data;
+    const buffer = new CommsRingBuffer({ maxTotalBytes: 1000 });
+    buffer.push("debug", "debug", data, 1);
+
+    const stats = buffer.stats();
+    expect(stats.entries).toBe(1);
+    expect(stats.categories.debug.bytes).toBeGreaterThan(
+      Buffer.byteLength("debug", "utf8") + Buffer.byteLength("[object Object]", "utf8"),
+    );
+    expect(stats.bytes).toBe(stats.categories.debug.bytes);
+
+    const snap = buffer.snapshot("debug");
+    expect(snap[0].data).not.toBe(data);
+    expect(snap[0].data.msg).toBe("loop");
+    snap[0].data.msg = "mutated";
+    expect(buffer.snapshot("debug")[0].data.msg).toBe("loop");
+    const copy = snap[0].data;
+    expect(copy.self).toBe(copy);
+  });
 });
 
 describe("snapshot and clear", () => {
