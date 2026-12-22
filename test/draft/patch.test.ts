@@ -18,7 +18,7 @@ import { refToId } from "../../src/draft/refs.js";
 import type { FlowSource } from "../../src/draft/session.js";
 import { DraftStore } from "../../src/draft/store.js";
 import type { Draft } from "../../src/draft/types.js";
-import type { NodeRedNode } from "../../src/nodered/types.js";
+import type { NodeRedNode, NodeSetInfo } from "../../src/nodered/types.js";
 import { createMcpServer, type ServerContext, type ToolRegistrar } from "../../src/server.js";
 import { ToolRegistry, type Tier } from "../../src/tiers.js";
 import { registerDraftTools, type DraftToolsOptions } from "../../src/tools/draft.js";
@@ -382,6 +382,59 @@ describe("tab and subflow ops", () => {
   });
 });
 
+describe("scoped flow isolation", () => {
+  it("refuses removing a subflow definition when instances live on out-of-scope tabs", async () => {
+    const draft = beginDraft({ flow_ids: ["tab_heating", "sf_util"] });
+    const hotWaterBefore = JSON.stringify(
+      draft.flows.filter((node) => node.z === "tab_hot_water" || node.id === "tab_hot_water"),
+    );
+    const error = await expectPatchError(
+      patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util", force: true }]),
+      "ERR_SCHEMA_VALIDATION",
+      0,
+    );
+    expect(error.message).toContain("n_sf_inst");
+    expect(error.details?.blocking_ids).toEqual(["n_sf_inst"]);
+    expect(error.details?.out_of_scope_z).toEqual(["tab_hot_water"]);
+    expect(nodeById(draft, "sf_util")).toBeDefined();
+    expect(nodeById(draft, "sf_member")).toBeDefined();
+    const hotWaterAfter = JSON.stringify(
+      draft.flows.filter((node) => node.z === "tab_hot_water" || node.id === "tab_hot_water"),
+    );
+    expect(hotWaterAfter).toBe(hotWaterBefore);
+  });
+
+  it("ignores presentation/data fields when detecting config references and treats z:'' as config-like", async () => {
+    const flows = structuredClone(fixture.flows);
+    flows.push({ id: "cfg_empty_z", type: "tls-config", z: "", name: "Empty z" });
+    const draft = beginDraft({ flows });
+
+    // topic equal to a config id must not block stage-tier removal of an unreferenced config node.
+    await patch(draft.draft_id, [{ op: "update_node", id: "n_in_flow", fields: { topic: "cfg_unused" } }]);
+    await patch(draft.draft_id, [{ op: "remove_node", id: "cfg_unused" }]);
+    expect(nodeById(draft, "cfg_unused")).toBeUndefined();
+
+    // z:"" node behaves as a config node (matches inspect.flowOf/isConfigNode).
+    await patch(draft.draft_id, [{ op: "update_node", id: "n_out_off", fields: { tls: "cfg_empty_z" } }]);
+    await expectPatchError(
+      patch(draft.draft_id, [{ op: "remove_node", id: "cfg_empty_z", force: true }], {
+        callerTier: "stage",
+      }),
+      "ERR_TIER_FORBIDDEN",
+      0,
+    );
+    await expectPatchError(
+      patch(draft.draft_id, [{ op: "update_node", id: "cfg_empty_z", fields: { type: "other" } }]),
+      "ERR_CREDENTIAL_RISK",
+      0,
+    );
+    await patch(draft.draft_id, [{ op: "remove_node", id: "cfg_empty_z", force: true }], {
+      callerTier: "admin",
+    });
+    expect(nodeById(draft, "cfg_empty_z")).toBeUndefined();
+  });
+});
+
 describe("node ops", () => {
   it("add_node populates schema defaults, excludes credentials, and initializes wires", async () => {
     const draft = beginDraft();
@@ -493,6 +546,15 @@ describe("node ops", () => {
       );
     }
     expect(nodeById(draft, "n_ha")?.credentials).toEqual({ token: "MEMBER-CRED-SECRET" });
+
+    await patch(draft.draft_id, [
+      { op: "update_node", id: "cfg_tls", fields: { credentials: { cert: "NEW-CERT" } } },
+    ]);
+    expect(nodeById(draft, "cfg_tls")?.credentials).toEqual({
+      cert: "NEW-CERT",
+      key: "TLS-KEY-SECRET",
+      ca: "CA-SECRET-VALUE",
+    });
 
     await expectPatchError(
       patch(draft.draft_id, [{ op: "update_node", id: "n_eval", fields: { type: "debug" } }]),
@@ -635,6 +697,53 @@ describe("wire and unwire", () => {
   });
 });
 
+describe("switch effective outputs", () => {
+  it("uses switch.rules.length ahead of node.outputs and falls back when rules are absent", async () => {
+    const flows = structuredClone(fixture.flows);
+    flows.push(
+      {
+        id: "sw_one_rule",
+        type: "switch",
+        z: "tab_heating",
+        rules: [{ t: "eq", v: "1", vt: "str" }],
+        outputs: 3,
+        wires: [[]],
+      },
+      {
+        id: "sw_two_rules",
+        type: "switch",
+        z: "tab_heating",
+        rules: [{ t: "eq", v: "1", vt: "str" }, { t: "else" }],
+        wires: [[]],
+      },
+      { id: "sw_no_rules", type: "switch", z: "tab_heating", outputs: 2, wires: [[], []] },
+    );
+    const draft = beginDraft({ flows });
+
+    await patch(draft.draft_id, [{ op: "wire", from: "sw_one_rule", port: 0, to: "n_out_off" }]);
+    expect(nodeById(draft, "sw_one_rule")?.wires).toEqual([["n_out_off"]]);
+    await expectPatchError(
+      patch(draft.draft_id, [{ op: "wire", from: "sw_one_rule", port: 1, to: "n_out_on" }]),
+      "ERR_WIRE_PORT_OOB",
+      0,
+    );
+
+    await patch(draft.draft_id, [{ op: "wire", from: "sw_two_rules", port: 1, to: "n_out_off" }]);
+    await expectPatchError(
+      patch(draft.draft_id, [{ op: "wire", from: "sw_two_rules", port: 2, to: "n_out_off" }]),
+      "ERR_WIRE_PORT_OOB",
+      0,
+    );
+
+    await patch(draft.draft_id, [{ op: "wire", from: "sw_no_rules", port: 1, to: "n_out_off" }]);
+    await expectPatchError(
+      patch(draft.draft_id, [{ op: "wire", from: "sw_no_rules", port: 2, to: "n_out_off" }]),
+      "ERR_WIRE_PORT_OOB",
+      0,
+    );
+  });
+});
+
 describe("groups, comments and disabled", () => {
   it("create_group wraps nodes with fitted coordinates", async () => {
     const draft = beginDraft();
@@ -771,7 +880,12 @@ describe("SPEC.md solar immersion worked example", () => {
     const relayOut = nodeById(draft, ids.$relay_out);
 
     expect(solarIn).toMatchObject({ type: "mqtt in", z: "tab_hot_water", qos: "0" });
-    expect(debounce).toMatchObject({ type: "trigger", z: "tab_hot_water", pause: "5" });
+    expect(debounce).toMatchObject({
+      type: "trigger",
+      z: "tab_hot_water",
+      pause: "5",
+      op: "true",
+    });
     expect(hwTemp).toMatchObject({ type: "mqtt in", z: "tab_hot_water" });
     expect(evalNode).toMatchObject({ type: "function", z: "tab_hot_water", outputs: 1 });
     expect(relayOut).toMatchObject({ type: "mqtt out", z: "tab_hot_water", wires: [] });
@@ -926,6 +1040,34 @@ describe("draft_patch MCP tool", () => {
     });
     expect(missing.isError).toBe(true);
     expect(missing.json.code).toBe("ERR_DRAFT_EXPIRED");
+  });
+
+  it("uses the injected client for the palette when schemas are not provided", async () => {
+    const html = readFileSync(new URL("../fixtures/palette/nodes.html", import.meta.url), "utf8");
+    const nodeSets = JSON.parse(
+      readFileSync(new URL("../fixtures/palette/nodes-list.json", import.meta.url), "utf8"),
+    ) as NodeSetInfo[];
+    let nodesCalls = 0;
+    const fakePaletteClient = {
+      getFlows: async () => structuredClone(fixture),
+      getNodes: async () => {
+        nodesCalls += 1;
+        return nodeSets;
+      },
+      getNodesHtml: async () => html,
+    };
+    const { client } = await connect(STAGE, { store, client: fakePaletteClient });
+    const started = await callTool(client, "draft_begin", { flow_ids: ["tab_heating"] });
+    expect(started.isError).toBe(false);
+    const draftId = String(started.json.draft_id);
+    const patched = await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "add_node", ref: "$inj", z: "tab_heating", type: "inject", name: "Trigger" }],
+    });
+    expect(patched.isError).toBe(false);
+    expect(nodesCalls).toBeGreaterThan(0);
+    const node = nodeById(store.get(draftId, "author-a"), refToId(draftId, "$inj"));
+    expect(node).toMatchObject({ type: "inject", name: "Trigger", repeat: "", once: false });
   });
 
   it("allows referenced config-node removal only for an admin caller with force", async () => {

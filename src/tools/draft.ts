@@ -3,12 +3,12 @@ import { z } from "zod";
 import { draftPatch, type PatchOp, type PatchSchemaSource } from "../draft/patch.js";
 import { draftBegin, draftDiscard, type FlowSource } from "../draft/session.js";
 import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
-import { PaletteCache } from "../palette/cache.js";
+import { PaletteCache, type PaletteSource } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { clientFromEnv, invoke } from "./inspect.js";
 
 export interface DraftToolsOptions {
-  client?: FlowSource;
+  client?: FlowSource & Partial<PaletteSource>;
   store?: DraftStore;
   /** Override the palette schema source used by add_node (tests). */
   schemas?: PatchSchemaSource;
@@ -140,7 +140,12 @@ export function registerDraftTools(
   const getClient = (): FlowSource => options.client ?? clientFromEnv();
   let schemas = options.schemas;
   const getSchemas = (): PatchSchemaSource => {
-    schemas ??= new PaletteCache({ source: clientFromEnv() });
+    if (schemas) return schemas;
+    const resolved = options.client ?? clientFromEnv();
+    if (typeof resolved.getNodes !== "function" || typeof resolved.getNodesHtml !== "function") {
+      throw new Error("node-red-flow-mcp: draft_patch add_node needs a palette-capable Node-RED client");
+    }
+    schemas = new PaletteCache({ source: resolved as PaletteSource });
     return schemas;
   };
 

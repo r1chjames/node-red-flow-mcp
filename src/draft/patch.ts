@@ -183,7 +183,41 @@ interface WorkState {
 const NO_SCHEMAS: PatchSchemaSource = { get: async () => undefined };
 const STRUCTURAL_TYPES = new Set(["tab", "subflow", "group", "comment"]);
 const RESERVED_ADD_KEYS = new Set(["op", "ref", "id", "z", "type", "fields"]);
-const NON_REFERENCE_KEYS = new Set(["id", "type", "z", "wires", "links", "credentials", "g"]);
+const NODE_CORE_KEYS = new Set(["id", "type", "z", "credentials"]);
+// Presentation/data fields whose value may coincidentally equal a config node id.
+const NON_REFERENCE_KEYS = new Set([
+  "id",
+  "type",
+  "z",
+  "wires",
+  "links",
+  "credentials",
+  "g",
+  "name",
+  "label",
+  "info",
+  "topic",
+  "entity_id",
+  "payload",
+  "comment",
+  "category",
+  "color",
+  "icon",
+  "environment",
+  "outputLabels",
+  "func",
+  "initialize",
+  "finalize",
+  "template",
+  "once",
+  "onceDelay",
+  "x",
+  "y",
+  "w",
+  "h",
+  "d",
+  "disabled",
+]);
 const NODE_WIDTH = 200;
 const NODE_HEIGHT = 40;
 const GROUP_PAD = 20;
@@ -206,8 +240,17 @@ function isSubflowInstance(node: NodeRedNode): boolean {
   return node.type.startsWith("subflow:");
 }
 
+function flowOf(node: NodeRedNode): string | undefined {
+  return typeof node.z === "string" && node.z !== "" ? node.z : undefined;
+}
+
+function flowInScope(state: Pick<WorkState, "flowIds">, flowId: string): boolean {
+  return state.flowIds === undefined || state.flowIds.includes(flowId);
+}
+
 function isConfigNode(node: NodeRedNode): boolean {
-  return node.z === undefined && !isStructural(node) && !isSubflowInstance(node);
+  if (flowOf(node) !== undefined) return false;
+  return !isStructural(node) && !isSubflowInstance(node);
 }
 
 function requireObject(value: unknown, label: string): Record<string, unknown> {
@@ -352,8 +395,10 @@ function referencingNodes(state: WorkState, target: NodeRedNode): string[] {
   return refs;
 }
 
-function cleanupRemovedIds(flows: NodeRedNode[], removed: Set<string>): void {
-  for (const node of flows) {
+function cleanupRemovedIds(state: WorkState, removed: Set<string>): void {
+  for (const node of state.flows) {
+    const parent = flowOf(node);
+    if (parent !== undefined && !flowInScope(state, parent)) continue;
     if (Array.isArray(node.wires)) {
       node.wires = node.wires.map((port) =>
         Array.isArray(port) ? port.filter((target) => !removed.has(String(target))) : port,
@@ -426,8 +471,26 @@ function applyRemoveFlow(state: WorkState, op: { id: unknown; force?: unknown })
   }
   assertFlowInScope(state, id);
   const contained = state.flows.filter((node) => node.id !== id && node.z === id);
-  const instances =
+  const allInstances =
     flow.type === "subflow" ? state.flows.filter((node) => node.type === `subflow:${id}`) : [];
+  const instances = allInstances.filter((node) => {
+    const parent = flowOf(node);
+    return parent !== undefined && flowInScope(state, parent);
+  });
+  const blockedInstances = allInstances.filter((node) => !instances.includes(node));
+  if (blockedInstances.length > 0) {
+    throw new McpError(
+      "ERR_SCHEMA_VALIDATION",
+      `flow "${id}" has subflow instances on out-of-scope flows: ${blockedInstances
+        .map((node) => `${node.id} (${String(node.z)})`)
+        .join(", ")}; widen draft flow_ids to remove it`,
+      {
+        flow_id: id,
+        blocking_ids: blockedInstances.map((node) => node.id),
+        out_of_scope_z: [...new Set(blockedInstances.map((node) => String(node.z)))],
+      },
+    );
+  }
   if ((contained.length > 0 || instances.length > 0) && op.force !== true) {
     throw new McpError(
       "ERR_SCHEMA_VALIDATION",
@@ -437,7 +500,7 @@ function applyRemoveFlow(state: WorkState, op: { id: unknown; force?: unknown })
   }
   const removed = new Set<string>([id, ...contained.map((n) => n.id), ...instances.map((n) => n.id)]);
   state.flows = state.flows.filter((node) => !removed.has(node.id));
-  cleanupRemovedIds(state.flows, removed);
+  cleanupRemovedIds(state, removed);
   if (state.flowIds !== undefined) {
     state.flowIds = state.flowIds.filter((flowId) => flowId !== id);
   }
@@ -519,7 +582,7 @@ async function applyAddNode(state: WorkState, op: AddNodeOp, opIndex: number): P
 
   const node: NodeRedNode = { id, type, z };
   for (const [key, field] of Object.entries(schema.defaults)) {
-    if (RESERVED_ADD_KEYS.has(key) || key === "credentials") continue;
+    if (NODE_CORE_KEYS.has(key)) continue;
     if (field.type === "expression" || field.type === "config") continue;
     node[key] = structuredClone(field.value);
   }
@@ -571,7 +634,8 @@ function applyUpdateNode(state: WorkState, op: UpdateNodeOp): void {
       id,
     });
   }
-  if (typeof node.z === "string") assertFlowInScope(state, node.z);
+  const parentFlow = flowOf(node);
+  if (parentFlow !== undefined) assertFlowInScope(state, parentFlow);
   const incoming = validateFieldsInput(op.fields);
   if (Object.hasOwn(incoming, "id")) {
     throw new McpError("ERR_SCHEMA_VALIDATION", "update_node: id cannot be changed", { id });
@@ -607,7 +671,11 @@ function applyUpdateNode(state: WorkState, op: UpdateNodeOp): void {
     assertFlowInScope(state, nextZ);
   }
   deepMerge(node as Record<string, unknown>, resolved);
-  if (hasCredentials) node.credentials = credentials;
+  if (hasCredentials) {
+    const existing = isPlainRecord(node.credentials) ? structuredClone(node.credentials) : {};
+    deepMerge(existing, credentials as Record<string, unknown>);
+    node.credentials = existing;
+  }
   touch(state, id);
 }
 
@@ -617,7 +685,8 @@ function applyRemoveNode(state: WorkState, op: RemoveNodeOp): void {
   if (node.type === "tab" || node.type === "subflow") {
     throw new McpError("ERR_SCHEMA_VALIDATION", `remove_node: use remove_tab for flow "${id}"`, { id });
   }
-  if (typeof node.z === "string") assertFlowInScope(state, node.z);
+  const parentFlow = flowOf(node);
+  if (parentFlow !== undefined) assertFlowInScope(state, parentFlow);
 
   if (isConfigNode(node)) {
     const referencedBy = referencingNodes(state, node);
@@ -641,11 +710,15 @@ function applyRemoveNode(state: WorkState, op: RemoveNodeOp): void {
 
   const removed = new Set<string>([id]);
   state.flows = state.flows.filter((candidate) => candidate.id !== id);
-  cleanupRemovedIds(state.flows, removed);
+  cleanupRemovedIds(state, removed);
   touch(state, id);
 }
 
 async function effectiveOutputs(state: WorkState, node: NodeRedNode): Promise<number | undefined> {
+  // switch computes its output count from rules when present; node.outputs is the fallback.
+  if (node.type === "switch" && Array.isArray(node.rules) && node.rules.length > 0) {
+    return Math.floor(node.rules.length);
+  }
   if (typeof node.outputs === "number" && Number.isFinite(node.outputs) && node.outputs >= 0) {
     return Math.floor(node.outputs);
   }
@@ -830,7 +903,8 @@ function applySetDisabled(state: WorkState, op: SetDisabledOp): void {
     assertFlowInScope(state, id);
     syncDisabled(node, op.disabled);
   } else {
-    if (typeof node.z === "string") assertFlowInScope(state, node.z);
+    const parentFlow = flowOf(node);
+    if (parentFlow !== undefined) assertFlowInScope(state, parentFlow);
     node.d = op.disabled;
   }
   touch(state, id);
