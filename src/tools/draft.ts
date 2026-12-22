@@ -1,14 +1,101 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { draftPatch, type PatchOp, type PatchSchemaSource } from "../draft/patch.js";
 import { draftBegin, draftDiscard, type FlowSource } from "../draft/session.js";
 import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
+import { PaletteCache } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { clientFromEnv, invoke } from "./inspect.js";
 
 export interface DraftToolsOptions {
   client?: FlowSource;
   store?: DraftStore;
+  /** Override the palette schema source used by add_node (tests). */
+  schemas?: PatchSchemaSource;
 }
+
+const refSchema = z.string().min(1).max(128).describe('symbolic ref alias such as "$solar_in"');
+const idSchema = z.string().min(1).max(128);
+const fieldsSchema = z.record(z.unknown()).describe("fields to merge into the target node");
+
+const patchOpSchema = z.discriminatedUnion("op", [
+  z
+    .object({
+      op: z.literal("add_tab"),
+      ref: refSchema.optional(),
+      id: idSchema.optional(),
+      label: z.string().min(1),
+      info: z.string().optional(),
+    })
+    .strict(),
+  z.object({ op: z.literal("update_tab"), id: idSchema, fields: fieldsSchema }).strict(),
+  z.object({ op: z.literal("remove_tab"), id: idSchema, force: z.boolean().optional() }).strict(),
+  z
+    .object({
+      op: z.literal("add_subflow"),
+      ref: refSchema.optional(),
+      id: idSchema.optional(),
+      name: z.string().min(1),
+      info: z.string().optional(),
+      category: z.string().optional(),
+      in: z.array(z.unknown()).optional(),
+      out: z.array(z.unknown()).optional(),
+      env: z.array(z.unknown()).optional(),
+    })
+    .strict(),
+  z.object({ op: z.literal("update_subflow"), id: idSchema, fields: fieldsSchema }).strict(),
+  z
+    .object({
+      op: z.literal("add_node"),
+      ref: refSchema.optional(),
+      id: idSchema.optional(),
+      z: z.string().min(1),
+      type: z.string().min(1),
+      fields: fieldsSchema.optional(),
+    })
+    .passthrough(),
+  z.object({ op: z.literal("update_node"), id: idSchema, fields: fieldsSchema }).strict(),
+  z.object({ op: z.literal("remove_node"), id: idSchema, force: z.boolean().optional() }).strict(),
+  z
+    .object({
+      op: z.literal("wire"),
+      from: z.string().min(1),
+      port: z.number().int().optional(),
+      to: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("unwire"),
+      from: z.string().min(1),
+      port: z.number().int().optional(),
+      to: z.string().min(1),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("create_group"),
+      ref: refSchema.optional(),
+      id: idSchema.optional(),
+      z: z.string().min(1),
+      name: z.string().min(1),
+      nodes: z.array(z.string().min(1)).min(1),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("add_comment"),
+      ref: refSchema.optional(),
+      id: idSchema.optional(),
+      z: z.string().min(1),
+      name: z.string().optional(),
+      info: z.string().optional(),
+      x: z.number().optional(),
+      y: z.number().optional(),
+    })
+    .strict(),
+  z.object({ op: z.literal("set_disabled"), id: idSchema, disabled: z.boolean() }).strict(),
+]);
 
 function errorResult(payload: Record<string, unknown>): CallToolResult {
   return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
@@ -51,6 +138,11 @@ export function registerDraftTools(
 ): void {
   const getStore = (): DraftStore => options.store ?? getSharedDraftStore();
   const getClient = (): FlowSource => options.client ?? clientFromEnv();
+  let schemas = options.schemas;
+  const getSchemas = (): PatchSchemaSource => {
+    schemas ??= new PaletteCache({ source: clientFromEnv() });
+    return schemas;
+  };
 
   stageTool(
     registrar,
@@ -72,6 +164,29 @@ export function registerDraftTools(
             owner: { client: context.identity.client, tier: context.identity.tier },
             ...(args.flow_ids !== undefined ? { flow_ids: args.flow_ids } : {}),
             ...(args.description !== undefined ? { description: args.description } : {}),
+          },
+        ),
+      ),
+  );
+
+  stageTool(
+    registrar,
+    "draft_patch",
+    "Apply an ordered, atomic batch of semantic ops to a staged draft: add/update/remove tabs and subflows, add/update/remove nodes, wire/unwire, create_group, add_comment, set_disabled. $ref aliases resolve to deterministic 16-hex node ids; any failing op rolls the draft back unchanged and names its 0-based op index.",
+    {
+      draft_id: z.string().min(1).describe("draft id returned by draft_begin"),
+      ops: z.array(patchOpSchema).min(1).describe("ordered batch of semantic ops; applied atomically"),
+    },
+    (args, context) =>
+      invoke(() =>
+        draftPatch(
+          { store: getStore() },
+          {
+            draft_id: args.draft_id,
+            ownerClient: context.identity.client,
+            callerTier: context.identity.tier,
+            ops: args.ops as PatchOp[],
+            schemas: getSchemas(),
           },
         ),
       ),
