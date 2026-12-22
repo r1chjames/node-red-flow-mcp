@@ -50,4 +50,24 @@ describe("renderMermaidFlowchart", () => {
     expect(chart).toContain("subgraph sg_tab_hot[\"Tab 'quoted'\"]");
     expect(chart).toContain("n_node_1 --> n_node_2");
   });
+
+  it("uses collision-free subgraph ids for sanitized tabs and the global config block", () => {
+    const flows: NodeRedNode[] = [
+      { id: "tab-a", type: "tab", label: "Hyphen" },
+      { id: "tab_a", type: "tab", label: "Underscore" },
+      { id: "config", type: "tab", label: "Config tab" },
+      { id: "n1", type: "debug", z: "tab-a", wires: [] },
+      { id: "n2", type: "debug", z: "tab_a", wires: [] },
+      { id: "n3", type: "debug", z: "config", wires: [] },
+      { id: "cfg_broker", type: "mqtt-broker", name: "Broker" },
+    ];
+    const chart = renderMermaidFlowchart(flows, flows);
+    const subgraphIds = [...chart.matchAll(/subgraph (\S+)\[/g)].map((match) => match[1]);
+    expect(subgraphIds).toHaveLength(4);
+    expect(new Set(subgraphIds).size).toBe(4);
+    expect(chart).toContain('subgraph sg_config["Config tab"]');
+    expect(chart).toContain('subgraph sg_config_2["Global config"]');
+    expect(chart).toContain('subgraph sg_tab_a["Hyphen"]');
+    expect(chart).toContain('subgraph sg_tab_a_2["Underscore"]');
+  });
 });

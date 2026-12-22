@@ -1041,6 +1041,19 @@ export async function applyPatchOps(
   };
 }
 
+function redactCredentialKeys(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => redactCredentialKeys(item));
+  if (value !== null && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "credentials") continue;
+      copy[key] = redactCredentialKeys(entry);
+    }
+    return copy;
+  }
+  return value;
+}
+
 /** Applies a patch to a stored draft; persists only after every op succeeds. */
 export async function draftPatch(deps: { store: DraftStore }, input: DraftPatchInput): Promise<PatchResult> {
   const draft = deps.store.get(input.draft_id, input.ownerClient);
@@ -1056,7 +1069,8 @@ export async function draftPatch(deps: { store: DraftStore }, input: DraftPatchI
     at: new Date(now()).toISOString(),
     touched: result.touched,
     summary: `${input.ops.length} op(s) applied`,
-    ops: structuredClone(input.ops),
+    // Never persist credential values from an op payload; replay omits credentials and updates in place.
+    ops: redactCredentialKeys(structuredClone(input.ops)) as PatchOp[],
   };
   const candidate: Draft = {
     ...draft,

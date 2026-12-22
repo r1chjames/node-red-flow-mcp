@@ -69,7 +69,16 @@ describe("real Node-RED 5.0.10 container", () => {
     const { rev, flows } = await client.getFlows();
     expect(rev).toMatch(/^[a-f0-9]{64}$/);
     expect(new Set(flows.map((node) => node.id))).toEqual(
-      new Set(["tab_integration", "cfg_mqtt_fixture", "fn_fixture", "sw_fixture", "subflow_fixture"]),
+      new Set([
+        "tab_integration",
+        "cfg_mqtt_fixture",
+        "fn_fixture",
+        "sw_fixture",
+        "mqtt_in_fixture",
+        "sf_instance_fixture",
+        "subflow_fixture",
+        "sf_fn_fixture",
+      ]),
     );
   });
 

@@ -46,8 +46,8 @@ function flowSource(): FlowSource {
   return { getFlows: async () => structuredClone(live) };
 }
 
-async function begin(): Promise<Draft> {
-  const result = await draftBegin({ store, client: flowSource() }, { owner: OWNER, flow_ids: ["tab_1"] });
+async function begin(flowIds: string[] = ["tab_1"]): Promise<Draft> {
+  const result = await draftBegin({ store, client: flowSource() }, { owner: OWNER, flow_ids: flowIds });
   return store.get(result.draft_id, OWNER.client);
 }
 
@@ -189,6 +189,79 @@ describe("draft_rebase", () => {
     expect(after.flows.find((node) => node.id === "n_fn")?.name).toBe("Draft Calc");
     expect(after.flows.find((node) => node.id === "n_dbg")?.name).toBe("Draft Debug");
     expect(after.ops).toEqual(before.ops);
+  });
+
+  it("replays remove_tab from a scoped draft without a bogus begin-scope conflict", async () => {
+    live = {
+      rev: "rev-1",
+      flows: [...baseFlows(), { id: "tab_2", type: "tab", label: "Second" }],
+    };
+    const draft = await begin(["tab_1", "tab_2"]);
+    expect(draft.scope_flow_ids).toEqual(["tab_1", "tab_2"]);
+    await patch(draft, [{ op: "remove_tab", id: "tab_2", force: true }]);
+    expect(draft.flow_ids).toEqual(["tab_1"]);
+    expect(draft.scope_flow_ids).toEqual(["tab_1", "tab_2"]);
+
+    live = {
+      rev: "rev-2",
+      flows: [
+        ...baseFlows().map((node) => (node.id === "tab_1" ? { ...node, label: "Upstream rename" } : node)),
+        { id: "tab_2", type: "tab", label: "Second" },
+        { id: "n_extra", type: "debug", z: "tab_1", wires: [] },
+      ],
+    };
+    const result = await draftRebase(
+      { store, client: flowSource() },
+      { draft_id: draft.draft_id, ownerClient: OWNER.client },
+    );
+    expect(result).toMatchObject({ ok: true, rebased: true, base_rev: "rev-2", conflicts: [] });
+    const updated = store.get(draft.draft_id, OWNER.client);
+    expect(updated.flows.some((node) => node.id === "tab_2")).toBe(false);
+    expect(updated.flows.some((node) => node.id === "n_extra")).toBe(true);
+    expect(updated.flows.find((node) => node.id === "tab_1")?.label).toBe("Upstream rename");
+    expect(updated.scope_flow_ids).toEqual(["tab_1", "tab_2"]);
+  });
+
+  it("redacts credentials from persisted ops while replaying the credential-bearing update_node", async () => {
+    const draft = await begin();
+    await patch(draft, [
+      {
+        op: "update_node",
+        id: "n_fn",
+        fields: {
+          name: "Draft Calc",
+          func: "msg.payload = 1;\nreturn msg;",
+          credentials: { token: "OP-SECRET" },
+        },
+      },
+    ]);
+    // In-memory flows keep #17 credential semantics.
+    expect(draft.flows.find((node) => node.id === "n_fn")?.credentials).toEqual({ token: "OP-SECRET" });
+    const persisted = readFileSync(join(tmp, "drafts", `${draft.draft_id}.json`), "utf8");
+    expect(persisted).not.toContain("OP-SECRET");
+    const persistedDraft = JSON.parse(persisted) as {
+      ops: Array<{ ops?: Array<{ fields?: Record<string, unknown> }> }>;
+    };
+    expect(persistedDraft.ops[0]?.ops?.[0]?.fields?.credentials).toBeUndefined();
+    expect(persistedDraft.ops[0]?.ops?.[0]?.fields?.name).toBe("Draft Calc");
+    expect(draft.ops[0]?.ops?.[0]).toMatchObject({ op: "update_node", fields: { name: "Draft Calc" } });
+    expect(
+      (draft.ops[0]?.ops?.[0] as { fields?: Record<string, unknown> }).fields?.credentials,
+    ).toBeUndefined();
+
+    live = {
+      rev: "rev-2",
+      flows: [...baseFlows(), { id: "n_extra", type: "debug", z: "tab_1", wires: [] }],
+    };
+    const result = await draftRebase(
+      { store, client: flowSource() },
+      { draft_id: draft.draft_id, ownerClient: OWNER.client },
+    );
+    expect(result).toMatchObject({ ok: true, rebased: true, base_rev: "rev-2", conflicts: [] });
+    const replayed = store.get(draft.draft_id, OWNER.client).flows.find((node) => node.id === "n_fn");
+    expect(replayed?.name).toBe("Draft Calc");
+    expect(replayed?.func).toBe("msg.payload = 1;\nreturn msg;");
+    expect(replayed && Object.hasOwn(replayed, "credentials")).toBe(false);
   });
 
   it("reports legacy op records without payloads as unsupported conflicts, never crashing", async () => {

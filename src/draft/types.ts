@@ -29,6 +29,8 @@ export interface Draft {
   description?: string;
   /** Absent = whole flow set editable; present = only these tab/subflow ids editable (other flows read-only). */
   flow_ids?: string[];
+  /** Begin-time flow_ids scope, never mutated by remove_tab; rebase seeds replay scope from it. */
+  scope_flow_ids?: string[];
   /** Full live flow array snapshotted at draft_begin; the single mutable model #17/#18/#19/#20 read. */
   flows: NodeRedNode[];
   /** Starts at 0 and increments on every mutation. */

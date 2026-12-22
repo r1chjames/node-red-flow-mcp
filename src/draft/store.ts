@@ -96,6 +96,24 @@ function isDraftOpRecord(value: unknown): value is DraftOpRecord {
   return true;
 }
 
+/** Deep-removes every `credentials` property before a draft is written to disk. */
+function stripCredentials(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => stripCredentials(item));
+  if (value !== null && typeof value === "object") {
+    const copy: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (key === "credentials") continue;
+      copy[key] = stripCredentials(entry);
+    }
+    return copy;
+  }
+  return value;
+}
+
+function isStringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
 function isValidDraft(value: unknown, expectedId: string): value is Draft {
   if (!isRecord(value)) return false;
   if (value.draft_id !== expectedId) return false;
@@ -112,6 +130,7 @@ function isValidDraft(value: unknown, expectedId: string): value is Draft {
   ) {
     return false;
   }
+  if (value.scope_flow_ids !== undefined && !isStringArray(value.scope_flow_ids)) return false;
   if (!Array.isArray(value.flows)) return false;
   if (typeof value.seq !== "number" || !Number.isFinite(value.seq)) return false;
   if (!Array.isArray(value.ops) || !value.ops.every(isDraftOpRecord)) return false;
@@ -232,7 +251,7 @@ export class DraftStore {
       const fd = openSync(tmpPath, flags, 0o600);
       try {
         fchmodSync(fd, 0o600);
-        writeSync(fd, JSON.stringify(draft, null, 2));
+        writeSync(fd, JSON.stringify(stripCredentials(draft), null, 2));
       } finally {
         closeSync(fd);
       }
@@ -299,7 +318,10 @@ export class DraftStore {
       refs: {},
     };
     if (input.description !== undefined) draft.description = input.description;
-    if (input.flow_ids !== undefined) draft.flow_ids = [...input.flow_ids];
+    if (input.flow_ids !== undefined) {
+      draft.flow_ids = [...input.flow_ids];
+      draft.scope_flow_ids = [...input.flow_ids];
+    }
 
     this.drafts.set(draft.draft_id, draft);
     try {

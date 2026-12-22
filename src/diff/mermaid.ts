@@ -22,6 +22,23 @@ function wiresOf(node: NodeRedNode): string[][] {
   );
 }
 
+function buildRefMap(keys: string[], prefix: string): Map<string, string> {
+  const refs = new Map<string, string>();
+  const used = new Set<string>();
+  for (const key of keys) {
+    const base = `${prefix}${key.replace(/[^A-Za-z0-9_]/g, "_")}`;
+    let ref = base;
+    let suffix = 2;
+    while (used.has(ref)) {
+      ref = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    used.add(ref);
+    refs.set(key, ref);
+  }
+  return refs;
+}
+
 /**
  * Renders a deterministic Mermaid flowchart of the draft with one subgraph per tab/subflow,
  * wire edges, and added/modified/removed node classes.
@@ -62,24 +79,32 @@ export function renderMermaidFlowchart(liveFlows: NodeRedNode[], draftFlows: Nod
     membership.set(flowId, list);
   }
 
-  // Deterministic, collision-free Mermaid-safe ids.
-  const refById = new Map<string, string>();
-  const usedRefs = new Set<string>();
-  for (const id of allIds) {
-    let ref = `n_${id.replace(/[^A-Za-z0-9_]/g, "_")}`;
-    let suffix = 2;
-    while (usedRefs.has(ref)) {
-      ref = `n_${id.replace(/[^A-Za-z0-9_]/g, "_")}_${suffix}`;
-      suffix += 1;
-    }
-    usedRefs.add(ref);
-    refById.set(id, ref);
-  }
+  // Deterministic, collision-free Mermaid-safe ids for nodes and subgraphs.
+  const refById = buildRefMap(allIds, "n_");
   const refFor = (id: string): string => refById.get(id) ?? `n_${id.replace(/[^A-Za-z0-9_]/g, "_")}`;
 
   const lines: string[] = ["flowchart LR"];
   const flowIds = [...membership.keys()].filter((flowId) => flowId !== CONFIG_FLOW_ID).sort();
-  const emitSubgraph = (subgraphId: string, label: string, ids: string[]): void => {
+  const configIds = membership.get(CONFIG_FLOW_ID) ?? [];
+  const subgraphEntries = [
+    ...flowIds.map((id) => ({ key: id, base: id })),
+    ...(configIds.length > 0 ? [{ key: CONFIG_FLOW_ID, base: "config" }] : []),
+  ];
+  const subgraphRefById = new Map<string, string>();
+  const usedSubgraphRefs = new Set<string>();
+  for (const entry of subgraphEntries) {
+    const base = `sg_${entry.base.replace(/[^A-Za-z0-9_]/g, "_")}`;
+    let ref = base;
+    let suffix = 2;
+    while (usedSubgraphRefs.has(ref)) {
+      ref = `${base}_${suffix}`;
+      suffix += 1;
+    }
+    usedSubgraphRefs.add(ref);
+    subgraphRefById.set(entry.key, ref);
+  }
+  const emitSubgraph = (subgraphKey: string, label: string, ids: string[]): void => {
+    const subgraphId = subgraphRefById.get(subgraphKey) ?? `sg_${subgraphKey.replace(/[^A-Za-z0-9_]/g, "_")}`;
     lines.push(`  subgraph ${subgraphId}["${escapeLabel(label)}"]`);
     for (const id of ids) {
       const node = draftById.get(id) ?? liveById.get(id);
@@ -98,11 +123,10 @@ export function renderMermaidFlowchart(liveFlows: NodeRedNode[], draftFlows: Nod
           ? definition.name
           : flowId
       : flowId;
-    emitSubgraph(`sg_${flowId.replace(/[^A-Za-z0-9_]/g, "_")}`, label, membership.get(flowId) ?? []);
+    emitSubgraph(flowId, label, membership.get(flowId) ?? []);
   }
-  const configIds = membership.get(CONFIG_FLOW_ID) ?? [];
   if (configIds.length > 0) {
-    emitSubgraph("sg_config", "Global config", configIds);
+    emitSubgraph(CONFIG_FLOW_ID, "Global config", configIds);
   }
 
   const edgeSet = new Set<string>();

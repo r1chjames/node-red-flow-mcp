@@ -50,9 +50,18 @@ integration("draft_export into real Node-RED", () => {
       const exported = buildDraftExport(store.get(begun.draft_id, owner.client), "tab_integration");
       expect(exported.flow_ids).toEqual(["tab_integration"]);
       const imported = JSON.parse(JSON.stringify(exported.flows)) as NodeRedNode[];
-      expect(imported.map((node) => node.id)).toEqual(
-        expect.arrayContaining(["tab_integration", "fn_fixture", "sw_fixture"]),
-      );
+      const importedIds = imported.map((node) => node.id);
+      expect(importedIds).toEqual([
+        "subflow_fixture",
+        "tab_integration",
+        "fn_fixture",
+        "mqtt_in_fixture",
+        "sf_fn_fixture",
+        "sf_instance_fixture",
+        "sw_fixture",
+        "cfg_mqtt_fixture",
+      ]);
+      expect(importedIds.filter((id) => id === "cfg_mqtt_fixture")).toHaveLength(1);
 
       // Node-RED editor import merges nodes by id; deploy the imported array into the container.
       const merged = new Map(original.flows.map((node) => [node.id, node] as const));
@@ -62,19 +71,21 @@ integration("draft_export into real Node-RED", () => {
 
       const after = await client.getFlows();
       expect(after.rev).not.toBe(before.rev);
-      const tab = after.flows.find((node) => node.id === "tab_integration");
-      expect(tab?.label).toBe(label);
-      const fn = after.flows.find((node) => node.id === "fn_fixture");
-      expect(fn?.func).toBe(func);
-      expect(fn?.wires).toEqual([["sw_fixture"]]);
-      expect(after.flows.find((node) => node.id === "sw_fixture")?.type).toBe("switch");
-
-      const exportedIds = new Set(imported.map((node) => node.id));
-      const wires = Array.isArray(fn?.wires) ? (fn.wires as unknown[]) : [];
-      for (const port of wires) {
-        if (!Array.isArray(port)) continue;
-        for (const target of port) expect(exportedIds.has(String(target))).toBe(true);
+      const exportedIds = new Set(importedIds);
+      const scopedAfter = after.flows.filter((node) => exportedIds.has(node.id));
+      expect(scopedAfter.map((node) => node.id).sort()).toEqual([...importedIds].sort());
+      for (const exportedNode of imported) {
+        const afterNode = after.flows.find((node) => node.id === exportedNode.id);
+        expect(afterNode, `node ${exportedNode.id} after import`).toEqual(exportedNode);
       }
+      expect(after.flows.find((node) => node.id === "tab_integration")?.label).toBe(label);
+      expect(after.flows.find((node) => node.id === "fn_fixture")?.func).toBe(func);
+      expect(after.flows.find((node) => node.id === "fn_fixture")?.wires).toEqual([["sw_fixture"]]);
+      expect(after.flows.find((node) => node.id === "mqtt_in_fixture")?.broker).toBe("cfg_mqtt_fixture");
+      expect(after.flows.find((node) => node.id === "sf_instance_fixture")?.type).toBe(
+        "subflow:subflow_fixture",
+      );
+      expect(after.flows.find((node) => node.id === "sf_fn_fixture")?.z).toBe("subflow_fixture");
     } finally {
       try {
         const latest = await client.getFlows();

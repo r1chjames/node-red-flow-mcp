@@ -72,7 +72,17 @@ async function connect(identity: ClientIdentity): Promise<{ client: Client; regi
       registerDraftTools(registrar, context, {
         client: fakeClient,
         store,
-        schemas: { get: async () => undefined },
+        schemas: {
+          get: async (type) =>
+            ["function", "debug", "mqtt-broker"].includes(type)
+              ? {
+                  defaults: {},
+                  credentials: [],
+                  inputs: 1,
+                  outputs: { dynamic: false, count: type === "function" ? 1 : 0 },
+                }
+              : undefined,
+        },
       }),
   });
   const client = new Client({ name: "diff-tools-client", version: "0.0.0" });
@@ -107,12 +117,20 @@ async function callTool(
 }
 
 describe("draft_diff/draft_export/draft_rebase tools", () => {
-  it("registers all three at stage tier", async () => {
+  it("registers all stage-tier draft tools", async () => {
     const { client, registry } = await connect(AUTHOR);
     const listed = await client.listTools();
     const names = listed.tools.map((tool) => tool.name);
-    expect(names).toEqual(expect.arrayContaining(["draft_diff", "draft_export", "draft_rebase"]));
-    for (const tool of ["draft_diff", "draft_export", "draft_rebase"]) {
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "draft_diff",
+        "draft_export",
+        "draft_rebase",
+        "draft_layout",
+        "draft_validate",
+      ]),
+    );
+    for (const tool of ["draft_diff", "draft_export", "draft_rebase", "draft_layout", "draft_validate"]) {
       expect(registry.tierOf(tool)).toBe("stage");
     }
     const diffTool = listed.tools.find((tool) => tool.name === "draft_diff");
@@ -193,9 +211,63 @@ describe("draft_diff/draft_export/draft_rebase tools", () => {
     expect(afterFlows[0]?.modified.map((node) => node.id)).toEqual(["n_fn"]);
   });
 
-  it("refuses read-tier callers on all three tools", async () => {
+  it("lays out a draft, records replayable ops, and preserves layout across rebase", async () => {
+    const { client } = await connect(AUTHOR);
+    const started = await callTool(client, "draft_begin", { flow_ids: ["tab_1"] });
+    const draftId = String(started.json.draft_id);
+
+    const laidOut = await callTool(client, "draft_layout", { draft_id: draftId, relayout_all: true });
+    expect(laidOut.isError).toBe(false);
+    expect(laidOut.json.processed_flow_ids).toEqual(["tab_1"]);
+    const placed = laidOut.json.placed_node_ids as string[];
+    expect(placed).toEqual(expect.arrayContaining(["n_fn", "n_dbg"]));
+    const draft = store.get(draftId, AUTHOR.client);
+    const laidFn = draft.flows.find((node) => node.id === "n_fn");
+    const laidDbg = draft.flows.find((node) => node.id === "n_dbg");
+    expect(typeof laidFn?.x).toBe("number");
+    expect((laidFn?.x as number) % 20).toBe(0);
+    expect(typeof laidDbg?.y).toBe("number");
+    expect(draft.ops.at(-1)).toMatchObject({ tool: "draft_layout", seq: 1 });
+    expect(Array.isArray(draft.ops.at(-1)?.ops)).toBe(true);
+
+    const fnX = laidFn?.x;
+    live = { rev: "rev-2", flows: [...baseFlows(), { id: "n_extra", type: "debug", z: "tab_1", wires: [] }] };
+    const rebased = await callTool(client, "draft_rebase", { draft_id: draftId });
+    expect(rebased.isError).toBe(false);
+    expect(rebased.json).toMatchObject({ ok: true, rebased: true, base_rev: "rev-2" });
+    expect(store.get(draftId, AUTHOR.client).flows.find((node) => node.id === "n_fn")?.x).toBe(fnX);
+  });
+
+  it("validates a draft read-only with ok, errors, warnings and blast radius", async () => {
+    const { client } = await connect(AUTHOR);
+    const started = await callTool(client, "draft_begin", { flow_ids: ["tab_1"] });
+    const draftId = String(started.json.draft_id);
+    await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "update_node", id: "n_fn", fields: { name: "Renamed" } }],
+    });
+    const beforeSeq = store.get(draftId, AUTHOR.client).seq;
+    const valid = await callTool(client, "draft_validate", { draft_id: draftId, deployment_type: "nodes" });
+    expect(valid.isError).toBe(false);
+    expect(valid.json).toMatchObject({ ok: true, errors: [], deployment_type: "nodes" });
+    expect(Array.isArray(valid.json.warnings)).toBe(true);
+    expect(valid.json.blast_radius).toMatchObject({ touched_tab_ids: ["tab_1"] });
+    expect(store.get(draftId, AUTHOR.client).seq).toBe(beforeSeq);
+
+    await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "update_node", id: "n_fn", fields: { func: "return (" } }],
+    });
+    const invalid = await callTool(client, "draft_validate", { draft_id: draftId });
+    expect(invalid.isError).toBe(false);
+    expect(invalid.json.ok).toBe(false);
+    const errors = invalid.json.errors as Array<{ code: string }>;
+    expect(errors.some((error) => error.code === "ERR_JS_SYNTAX")).toBe(true);
+  });
+
+  it("refuses read-tier callers on all stage draft tools", async () => {
     const { client } = await connect(READER);
-    for (const tool of ["draft_diff", "draft_export", "draft_rebase"]) {
+    for (const tool of ["draft_diff", "draft_export", "draft_rebase", "draft_layout", "draft_validate"]) {
       const result = await callTool(client, tool, { draft_id: "d1" });
       expect(result.isError).toBe(true);
       expect(result.json.code).toBe("ERR_TIER_FORBIDDEN");

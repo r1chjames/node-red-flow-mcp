@@ -87,14 +87,18 @@ export async function draftRebase(
   const baseFlows = stripCredentialValues(live.flows) as NodeRedNode[];
   let workingFlows = structuredClone(baseFlows);
   let workingRefs: Record<string, string> = {};
-  let workingFlowIds: string[] | undefined = draft.flow_ids ? [...draft.flow_ids] : undefined;
+  let workingFlowIds: string[] | undefined = draft.scope_flow_ids
+    ? [...draft.scope_flow_ids]
+    : draft.flow_ids
+      ? [...draft.flow_ids]
+      : undefined;
   let appliedOps = 0;
   let flatIndex = 0;
   const conflicts: RebaseConflict[] = [];
 
   for (let recordIndex = 0; recordIndex < draft.ops.length; recordIndex += 1) {
     const record = draft.ops[recordIndex];
-    if (!Array.isArray(record.ops) || record.ops.length === 0) {
+    if (!Array.isArray(record.ops)) {
       conflicts.push({
         op_index: flatIndex,
         op: record.tool,
@@ -104,6 +108,7 @@ export async function draftRebase(
       break;
     }
     const ops = record.ops;
+    if (ops.length === 0) continue;
     const candidate: Draft = {
       draft_id: draft.draft_id,
       owner: draft.owner,
