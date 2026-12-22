@@ -225,18 +225,16 @@ function layoutFlow(
     isFiniteNumber(group.x) && isFiniteNumber(group.y) && isFiniteNumber(group.w) && isFiniteNumber(group.h);
   const groupMemberIdsOf = (group: NodeRedNode): string[] =>
     Array.isArray(group.nodes) ? group.nodes.filter((id): id is string => typeof id === "string") : [];
-  const memberTouchedDeep = (id: string, seenGroups: Set<string>): boolean => {
-    if (placedSet.has(id) || explicitTouched.has(id)) return true;
-    const nested = groupById.get(id);
-    if (!nested || seenGroups.has(id)) return false;
-    seenGroups.add(id);
-    return groupMemberIdsOf(nested).some((child) => memberTouchedDeep(child, seenGroups));
+  const shouldRecomputeGroup = (group: NodeRedNode, seenGroups = new Set<string>()): boolean => {
+    if (relayoutAll || explicitTouched.has(group.id) || !groupHasGeometry(group)) return true;
+    if (seenGroups.has(group.id)) return false;
+    seenGroups.add(group.id);
+    return groupMemberIdsOf(group).some((id) => {
+      if (placedSet.has(id) || explicitTouched.has(id)) return true;
+      const nested = groupById.get(id);
+      return nested !== undefined && shouldRecomputeGroup(nested, seenGroups);
+    });
   };
-  const shouldRecomputeGroup = (group: NodeRedNode): boolean =>
-    relayoutAll ||
-    explicitTouched.has(group.id) ||
-    !groupHasGeometry(group) ||
-    groupMemberIdsOf(group).some((id) => memberTouchedDeep(id, new Set<string>()));
   const untouchedGroupRects = groups
     .filter((group) => !shouldRecomputeGroup(group) && groupHasGeometry(group))
     .map((group) => nodeRect(group));
@@ -288,36 +286,34 @@ function layoutFlow(
     processed.add(i);
   }
 
-  for (const group of groups) {
-    if (!shouldRecomputeGroup(group)) continue;
+  const orderedGroups: NodeRedNode[] = [];
+  const visitedGroups = new Set<string>();
+  const visitGroup = (group: NodeRedNode): void => {
+    if (visitedGroups.has(group.id)) return;
+    visitedGroups.add(group.id);
+    for (const id of groupMemberIdsOf(group)) {
+      const nested = groupById.get(id);
+      if (nested !== undefined) visitGroup(nested);
+    }
+    orderedGroups.push(group);
+  };
+  for (const group of groups) visitGroup(group);
 
+  const groupRects: NodeRect[] = [];
+  const collectGroupRects = (group: NodeRedNode): NodeRect[] => {
     const rects: NodeRect[] = [];
-    const seenGroups = new Set<string>();
-    const visit = (id: string): void => {
+    for (const id of groupMemberIdsOf(group)) {
       const idx = indexById.get(id);
       if (idx !== undefined) {
         rects.push(nodeRect(members[idx]));
-        return;
+        continue;
       }
       const nested = groupById.get(id);
-      if (!nested || seenGroups.has(id)) return;
-      seenGroups.add(id);
-      const before = rects.length;
-      for (const childId of groupMemberIdsOf(nested)) visit(childId);
-      if (rects.length === before && groupHasGeometry(nested)) rects.push(nodeRect(nested));
-    };
-    for (const id of groupMemberIdsOf(group)) visit(id);
-    if (rects.length === 0) {
-      if (!groupHasGeometry(group)) {
-        group.x = LAYOUT_ORIGIN_X;
-        group.y = LAYOUT_ORIGIN_Y;
-        group.w = ceilGrid(NODE_WIDTH + 2 * GROUP_PADDING);
-        group.h = ceilGrid(NODE_HEIGHT + 2 * GROUP_PADDING);
-        result.recomputed_group_ids.push(group.id);
-      }
-      continue;
+      if (nested !== undefined && groupHasGeometry(nested)) rects.push(nodeRect(nested));
     }
-
+    return rects;
+  };
+  const applyGroupRects = (group: NodeRedNode, rects: NodeRect[]): void => {
     let minX = Infinity;
     let minY = Infinity;
     let maxRight = -Infinity;
@@ -336,7 +332,43 @@ function layoutFlow(
     group.y = gy;
     group.w = right - gx;
     group.h = bottom - gy;
+    groupRects.push(nodeRect(group));
     result.recomputed_group_ids.push(group.id);
+  };
+  const allocateDefaultGroup = (group: NodeRedNode): void => {
+    const w = ceilGrid(NODE_WIDTH + 2 * GROUP_PADDING);
+    const h = ceilGrid(NODE_HEIGHT + 2 * GROUP_PADDING);
+    const x = LAYOUT_ORIGIN_X;
+    let y = LAYOUT_ORIGIN_Y;
+    for (;;) {
+      const candidate: NodeRect = { x, y, w, h };
+      const collides =
+        untouchedRects.some((r) => collision(candidate, r)) ||
+        placedRects.some((r) => collision(candidate, r)) ||
+        groupRects.some((r) => collision(candidate, r));
+      if (!collides) break;
+      y += ROW_PITCH;
+    }
+    group.x = x;
+    group.y = y;
+    group.w = w;
+    group.h = h;
+    groupRects.push({ x, y, w, h });
+    result.recomputed_group_ids.push(group.id);
+  };
+
+  const deferredGroups: NodeRedNode[] = [];
+  for (const group of orderedGroups) {
+    if (!shouldRecomputeGroup(group)) continue;
+    const rects = collectGroupRects(group);
+    if (rects.length > 0) applyGroupRects(group, rects);
+    else deferredGroups.push(group);
+  }
+  for (const group of deferredGroups) {
+    const rects = collectGroupRects(group);
+    if (rects.length > 0) applyGroupRects(group, rects);
+    else if (!groupHasGeometry(group)) allocateDefaultGroup(group);
+    else groupRects.push(nodeRect(group));
   }
 }
 
@@ -378,7 +410,7 @@ export function layoutDraft(draft: Draft, options: LayoutOptions = {}): LayoutRe
     if (!draftFlowInScope(draft, options.flow_id)) return emptyLayoutResult(draft.flows);
     return layoutFlows(draft.flows, options);
   }
-  if (draft.flow_ids === undefined || draft.flow_ids.length === 0) {
+  if (draft.flow_ids === undefined) {
     return layoutFlows(draft.flows, options);
   }
   let flows = draft.flows;

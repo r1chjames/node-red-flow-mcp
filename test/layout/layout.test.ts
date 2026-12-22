@@ -386,6 +386,16 @@ describe("layoutFlows layout behavior", () => {
     expect(nodeOf(outOfScope.flows, "t2").x).toBeUndefined();
     expect(outOfScope.flows).not.toBe(draft.flows);
     expect(outOfScope.flows).toEqual(draft.flows);
+
+    const emptyScoped: Draft = { ...draft, flow_ids: [] };
+    const emptyResult = layoutDraft(emptyScoped);
+    expect(emptyResult.processed_flow_ids).toEqual([]);
+    expect(emptyResult.placed_node_ids).toEqual([]);
+    expect(emptyResult.untouched_node_ids).toEqual([]);
+    expect(nodeOf(emptyResult.flows, "t1").x).toBeUndefined();
+    expect(nodeOf(emptyResult.flows, "t2").x).toBeUndefined();
+    expect(emptyResult.flows).not.toBe(emptyScoped.flows);
+    expect(emptyResult.flows).toEqual(emptyScoped.flows);
   });
 
   it("places cycles after an untouched predecessor anchor without moving it", () => {
@@ -409,6 +419,25 @@ describe("layoutFlows layout behavior", () => {
     expect(placedB.x as number).toBeGreaterThan(placedA.x as number);
     expectNoOverlaps([placedA, placedB, nodeOf(result.flows, "c")]);
     expect(result.untouched_node_ids).toContain("c");
+  });
+
+  it("anchors a touched node after a later-array untouched predecessor across a dropped back edge", () => {
+    const tab = flowTab("tab1");
+    const a = makeNode("a", "function", "tab1");
+    const c = makeNode("c", "function", "tab1", 800, 100);
+    connect(a, "c");
+    connect(c, "a");
+    const flows = [tab, a, c];
+    const beforeC = JSON.stringify(c);
+
+    const result = layoutFlows(flows);
+    const placedA = nodeOf(result.flows, "a");
+    expect(JSON.stringify(nodeOf(result.flows, "c"))).toBe(beforeC);
+    expectGrid(placedA);
+    expect(placedA.x as number).toBeGreaterThanOrEqual(800 + NODE_WIDTH + GRID);
+    expectNoOverlaps([placedA, nodeOf(result.flows, "c")]);
+    expect(result.placed_node_ids).toEqual(["a"]);
+    expect(result.untouched_node_ids).toEqual(["c"]);
   });
 
   it("avoids an untouched geometry-bearing empty group without recomputing it", () => {
@@ -458,9 +487,22 @@ describe("layoutFlows layout behavior", () => {
     };
     const innerNode = nodeOf(result.flows, "inner");
     const outerNode = nodeOf(result.flows, "outer");
+    const loneNode = nodeOf(result.flows, "lone");
     containsPadded(innerNode, "a");
     containsPadded(outerNode, "a");
     containsPadded(outerNode, "b");
+    expect(outerNode.x as number).toBeLessThanOrEqual((innerNode.x as number) - GROUP_PADDING);
+    expect(outerNode.y as number).toBeLessThanOrEqual((innerNode.y as number) - GROUP_PADDING);
+    expect((outerNode.x as number) + (outerNode.w as number)).toBeGreaterThanOrEqual(
+      (innerNode.x as number) + (innerNode.w as number) + GROUP_PADDING,
+    );
+    expect((outerNode.y as number) + (outerNode.h as number)).toBeGreaterThanOrEqual(
+      (innerNode.y as number) + (innerNode.h as number) + GROUP_PADDING,
+    );
+    expect(rectsOverlap(loneNode, nodeOf(result.flows, "a"))).toBe(false);
+    expect(rectsOverlap(loneNode, nodeOf(result.flows, "b"))).toBe(false);
+    expect(rectsOverlap(loneNode, innerNode)).toBe(false);
+    expect(rectsOverlap(loneNode, outerNode)).toBe(false);
   });
 
   it("lays out 30 nodes with mixed untouched coordinates and branched new nodes", () => {
