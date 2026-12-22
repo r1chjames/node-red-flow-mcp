@@ -65,7 +65,7 @@
       "type": "function",
       "z": "tab_heating",
       "name": "Immersion calc",
-      "func": "// immersion relay calc\nreturn msg;",
+      "func": "// immersion relay calc\n// foo start\nconst mid = 1;\n// omega end\nreturn msg;",
       "outputs": 1,
       "wires": [["n_switch"]]
     },

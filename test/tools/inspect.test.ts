@@ -47,6 +47,9 @@ const SECRET_VALUES = [
   "MEMBER-CRED-SECRET",
   "AKIA-ACCESS-KEY-VALUE",
   "u:secret@h",
+  "p@ss",
+  "ss@host",
+  "x:secret@h2",
 ];
 
 const settingsPayload = {
@@ -63,6 +66,9 @@ const settingsPayload = {
     accessKey: "AKIA-ACCESS-KEY-VALUE",
     connectionString: "postgres://u:secret@h/db",
     endpoint: "postgres://u:secret@h/db",
+    urlWithPrefix: "primary=postgres://u:secret@h/db",
+    twoUrls: "postgres://u:secret@h/db mysql://x:secret@h2/db",
+    atInUserinfo: "postgres://user:p@ss@host/db",
     safeValue: "ok",
   },
   editorTheme: { projects: { enabled: false } },
@@ -272,7 +278,7 @@ describe("get_flow", () => {
       "n_out_off",
     ]);
     expect(nodes[0]).toMatchObject({ type: "mqtt in", key: { topic: "heating/flow/temp" } });
-    expect(nodes[1]).toMatchObject({ type: "function", key: { func_lines: 2 } });
+    expect(nodes[1]).toMatchObject({ type: "function", key: { func_lines: 5 } });
     expect(nodes[2].out).toEqual([
       { port: 0, to: ["n_out_on"] },
       { port: 1, to: ["n_out_off"] },
@@ -447,6 +453,11 @@ describe("search", () => {
       (entry) => (entry.snippets as Record<string, string>).func,
     );
     expect(lines).toEqual(["return msg;", "return msg;"]);
+
+    const spanning = await callTool(client, "search", { query: "/foo[\\s\\S]*omega/" });
+    const spanningMatch = (spanning.json.matches as Array<Record<string, unknown>>)[0];
+    expect(spanningMatch?.id).toBe("n_eval");
+    expect((spanningMatch?.snippets as Record<string, string>).func).toBe("// foo start");
   });
 
   it("supports regex queries, type and flow filters, and rejects bad regex", async () => {
@@ -485,6 +496,17 @@ describe("search", () => {
     expect(catastrophic.json.code).toBe("ERR_SCHEMA_VALIDATION");
     expect(catastrophic.text).toContain("too complex");
 
+    for (const query of ["/((a+))+$/", "/(((a+)))+/", "/(a|a)*$/", "/(a|aa)+$/"]) {
+      const found = await callTool(client, "search", { query });
+      expect(found.isError).toBe(true);
+      expect(found.json.code).toBe("ERR_SCHEMA_VALIDATION");
+      expect(found.text).toContain("too complex");
+    }
+
+    const harmless = await callTool(client, "search", { query: "/(heating|relay)/" });
+    expect(harmless.isError).toBe(false);
+    expect((harmless.json.matches as Array<Record<string, unknown>>).length).toBeGreaterThan(0);
+
     const backreference = await callTool(client, "search", { query: "/(a)\\1/" });
     expect(backreference.isError).toBe(true);
     expect(backreference.json.code).toBe("ERR_SCHEMA_VALIDATION");
@@ -510,6 +532,9 @@ describe("get_settings", () => {
       accessKey: "[redacted]",
       connectionString: "[redacted]",
       endpoint: "postgres://[redacted]@h/db",
+      urlWithPrefix: "primary=postgres://[redacted]@h/db",
+      twoUrls: "postgres://[redacted]@h/db mysql://[redacted]@h2/db",
+      atInUserinfo: "postgres://[redacted]@host/db",
       safeValue: "ok",
     });
     expect(settings.adminAuth).toBe("[redacted]");

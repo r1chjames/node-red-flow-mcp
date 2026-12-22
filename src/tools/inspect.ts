@@ -252,9 +252,64 @@ function referencedConfigIds(node: NodeRedNode, configIds: Set<string>): Array<R
 const SEARCH_FIELDS = ["name", "func", "initialize", "finalize", "topic", "property"] as const;
 
 const REGEX_FIELD_LIMIT = 20_000;
-// shortcut: heuristic ReDoS guard rejects nested quantifiers and backreferences only;
-// upgrade to RE2 or a worker with a timeout if untrusted patterns are run at scale.
-const UNSAFE_REGEX_PATTERNS = [/\([^)]*[+*{][^)]*\)[+*{]/, /\\[1-9]/];
+// shortcut: syntactic ReDoS guard (quantifier/alternation inside a quantified group,
+// plus backreferences), not a full safe-regex proof; upgrade to RE2 or a worker with a
+// timeout if untrusted patterns are run at scale.
+function isComplexPattern(source: string): boolean {
+  if (/\\[1-9]/.test(source)) return true;
+  const QUANTIFIER = /[+*{?]/;
+  const stack: boolean[] = [];
+  let escaped = false;
+  let inClass = false;
+  for (let i = 0; i < source.length; i += 1) {
+    const char = source[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (char === "\\") {
+      escaped = true;
+      continue;
+    }
+    if (inClass) {
+      if (char === "]") inClass = false;
+      continue;
+    }
+    if (char === "[") {
+      inClass = true;
+      continue;
+    }
+    if (char === "(") {
+      stack.push(false);
+      if (source[i + 1] === "?") {
+        // Skip group header modifiers: (?:, (?=, (?!, (?<=, (?<!, (?<name>.
+        i += 2;
+        if (source[i] === "<" && source[i + 1] !== "=" && source[i + 1] !== "!") {
+          const close = source.indexOf(">", i);
+          if (close !== -1) i = close;
+        }
+      }
+      continue;
+    }
+    if (char === ")") {
+      const bodyHasQuantifierOrAlternation = stack.pop() ?? false;
+      const quantified = source[i + 1] !== undefined && QUANTIFIER.test(source[i + 1]);
+      if (bodyHasQuantifierOrAlternation && quantified) return true;
+      if (stack.length > 0 && (bodyHasQuantifierOrAlternation || quantified)) {
+        stack[stack.length - 1] = true;
+      }
+      continue;
+    }
+    if (char === "|") {
+      if (stack.length > 0) stack[stack.length - 1] = true;
+      continue;
+    }
+    if (QUANTIFIER.test(char) && stack.length > 0) {
+      stack[stack.length - 1] = true;
+    }
+  }
+  return false;
+}
 
 interface Matcher {
   test(text: string): boolean;
@@ -265,10 +320,10 @@ function buildMatcher(query: string): Matcher {
   const regexLiteral = /^\/(.+)\/([dgimsuy]*)$/.exec(query);
   if (regexLiteral) {
     const source = regexLiteral[1];
-    if (UNSAFE_REGEX_PATTERNS.some((pattern) => pattern.test(source))) {
+    if (isComplexPattern(source)) {
       throw new McpError(
         "ERR_SCHEMA_VALIDATION",
-        "search regex too complex: nested quantifiers and backreferences are rejected",
+        "search regex too complex: nested quantifiers, ambiguous alternation and backreferences are rejected",
         { query },
       );
     }
@@ -285,7 +340,15 @@ function buildMatcher(query: string): Matcher {
     const test = (text: string): boolean => pattern.test(text.slice(0, REGEX_FIELD_LIMIT));
     return {
       test,
-      matchingLine: (text) => text.split(/\r?\n/).find((candidate) => test(candidate)),
+      matchingLine: (text) => {
+        const lines = text.split(/\r?\n/);
+        const single = lines.find((candidate) => test(candidate));
+        if (single !== undefined) return single;
+        const match = pattern.exec(text.slice(0, REGEX_FIELD_LIMIT));
+        if (!match) return undefined;
+        const lineIndex = text.slice(0, match.index).split(/\r?\n/).length - 1;
+        return lines[lineIndex];
+      },
     };
   }
   const needle = query.toLowerCase();
@@ -303,7 +366,7 @@ function snippetFor(text: string, matcher: Matcher): string {
 
 const SENSITIVE_KEY =
   /(pass(word)?|secret|token|auth|credential|api[-_]?key|access[-_]?key|private|key$|[-_]key|salt|hash|cert|signing|connection[-_]?string|dsn)/i;
-const CREDENTIAL_URL = /^([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+@/i;
+const CREDENTIAL_URL = /([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi;
 
 function redactSecrets(value: unknown, key?: string): unknown {
   if (key !== undefined && SENSITIVE_KEY.test(key)) return "[redacted]";
