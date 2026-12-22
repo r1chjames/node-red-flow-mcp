@@ -1,0 +1,79 @@
+# Safe placeholders only: never put a real admin token, client token, password or
+# password hash in this file. Secret node-red-mcp and Secret node-red-mcp-clients
+# are created out of band (kubectl create secret / SealedSecret / External Secret).
+nodeRed:
+  image:
+    repository: nodered/node-red
+    tag: "5.0.10-debian"
+  servicePort: 1880
+  resources:
+    requests:
+      cpu: 250m
+      memory: 320Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+  adminAuth:
+    # Existing human browser-editor users. Copy the bcrypt hash from the
+    # cluster's /data/settings.js (never the plaintext password).
+    users:
+      - username: admin
+        passwordHash: "<bcrypt-hash-from-existing-settings.js>"
+        permissions: "*"
+    # SHA-256 hex of the token stored in Secret node-red-mcp (key NODERED_TOKEN).
+    # This is a one-way digest; the bearer token itself never appears here.
+    mcpTokenSha256: "<sha256-hex-of-NODERED_TOKEN>"
+
+sidecar:
+  image:
+    repository: ghcr.io/r1chjames/node-red-flow-mcp
+    # Pin the digest from the Image workflow job summary in production; a
+    # published main tag is shown here as a safe non-secret default.
+    tag: "sha-4ece64b"
+  port: 3000
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 100m
+      memory: 128Mi
+  env:
+    NODERED_URL: http://127.0.0.1:1880
+    # Pod-local audit log. Mount a writable volume (matching uid 10001) if the
+    # audit trail must survive a pod restart.
+    AUDIT_LOG_PATH: /tmp/audit.jsonl
+
+secrets:
+  # Node-RED admin token, mounted into the sidecar container only.
+  adminToken:
+    name: node-red-mcp
+    key: NODERED_TOKEN
+  # Per-client bearer tokens mapped to tiers, mounted read-only into the sidecar only.
+  clients:
+    name: node-red-mcp-clients
+    key: clients.json
+    mountPath: /etc/node-red-mcp-clients
+
+service:
+  name: node-red-mcp
+  portName: mcp
+  port: 3000
+
+networkPolicy:
+  enabled: true
+  # MCP port 3000 is reachable only from this namespace and the Tailscale proxy.
+  clientNamespaces:
+    - personal
+  tailscale:
+    enabled: true
+    namespace: infra
+    podLabels:
+      app.kubernetes.io/name: tailscale-subnet-router
+      app.kubernetes.io/instance: tailscale
+  # Keep the human browser editor reachable through Traefik; MCP is never
+  # added to the public Traefik IngressRoute.
+  ingress:
+    namespace: infra
+    appName: traefik
+    appInstance: traefik-v2-infra
