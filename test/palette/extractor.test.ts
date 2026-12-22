@@ -138,6 +138,24 @@ describe("extractPalette", () => {
     expect(byType(schemas, "mqtt in").help_summary).toBeUndefined();
   });
 
+  it("survives an out-of-range HTML entity in a data-help-name block", () => {
+    const page = `
+<!-- --- [red-module:node-red/99-bad.html] --- -->
+<script type="text/javascript">
+RED.nodes.registerType('bad-help',{category:'common',defaults:{name:{value:""}},inputs:0,outputs:1});
+</script>
+<script type="text/html" data-help-name="bad-help">
+<p>Reports &#99999999; and &#x110000; safely.</p>
+<p>Second paragraph.</p>
+</script>`;
+    const schemas = extractPalette(page);
+    expect(schemas).toHaveLength(1);
+    const schema = byType(schemas, "bad-help");
+    expect(schema.module).toBe("node-red");
+    expect(schema.outputs).toEqual({ dynamic: false, count: 1 });
+    expect(schema.help_summary).toBe("Reports &#99999999; and &#x110000; safely.");
+  });
+
   it("falls back to regex extraction when acorn cannot parse a script block", () => {
     const legacy = byType(extractPalette(fallbackHtml), "legacy");
     expect(legacy.module).toBe("node-red-contrib-legacy");
@@ -163,5 +181,12 @@ describe("helpSummary", () => {
   it("returns undefined for empty help and decodes numeric entities", () => {
     expect(helpSummary("<p>   </p><p> </p>")).toBeUndefined();
     expect(helpSummary("<p>Temp &#176;C &mdash; ok</p><p>more</p>")).toBe("Temp °C — ok");
+  });
+
+  it("keeps out-of-range numeric entities as raw text instead of throwing", () => {
+    expect(helpSummary("<p>Sensor &#99999999; reading &#x110000; &amp; more</p><p>second</p>")).toBe(
+      "Sensor &#99999999; reading &#x110000; & more",
+    );
+    expect(helpSummary("<p>Surrogate &#xD800; entity</p>")).toBe("Surrogate &#xD800; entity");
   });
 });

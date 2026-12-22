@@ -475,14 +475,19 @@ const NAMED_ENTITIES: Record<string, string> = {
   hellip: "…",
 };
 
+function fromNumericEntity(code: number, entity: string): string {
+  // Malformed HTML entities (&#99999999;, &#x110000;) must degrade to raw text,
+  // never throw out of the whole palette extraction.
+  const valid = Number.isInteger(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff);
+  return valid ? String.fromCodePoint(code) : `&${entity};`;
+}
+
 function decodeEntity(entity: string): string {
   if (entity.startsWith("#x") || entity.startsWith("#X")) {
-    const code = Number.parseInt(entity.slice(2), 16);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : `&${entity};`;
+    return fromNumericEntity(Number.parseInt(entity.slice(2), 16), entity);
   }
   if (entity.startsWith("#")) {
-    const code = Number.parseInt(entity.slice(1), 10);
-    return Number.isFinite(code) ? String.fromCodePoint(code) : `&${entity};`;
+    return fromNumericEntity(Number.parseInt(entity.slice(1), 10), entity);
   }
   return NAMED_ENTITIES[entity.toLowerCase()] ?? `&${entity};`;
 }
