@@ -10,6 +10,7 @@ import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { registerReadPrompts } from "./prompts/read.js";
 import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
+import { stopSharedCommsClient } from "./tools/comms.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   name: string;
@@ -297,6 +298,8 @@ export async function startHttpServer(
       else res.destroy();
     });
   });
+  // Release the shared /comms socket when the HTTP server shuts down.
+  http.on("close", () => stopSharedCommsClient());
 
   return new Promise((resolve, reject) => {
     http.on("error", (err) => reject(err));
@@ -309,7 +312,29 @@ export async function startHttpServer(
   });
 }
 
+/** Stops the shared /comms client when stdio stdin ends or closes; idempotent cleanup. */
+export function watchStdinShutdown(
+  stream: Pick<NodeJS.ReadableStream, "on" | "off"> = process.stdin,
+): () => void {
+  let stopped = false;
+  const stop = (): void => {
+    if (stopped) return;
+    stopped = true;
+    stream.off("end", stop);
+    stream.off("close", stop);
+    stopSharedCommsClient();
+  };
+  stream.on("end", stop);
+  stream.on("close", stop);
+  return stop;
+}
+
 export async function startStdio(registerTools?: RegisterTools): Promise<void> {
   const server = createMcpServer({ registerTools });
-  await server.connect(new StdioServerTransport());
+  const transport = new StdioServerTransport();
+  // Release the shared /comms socket on transport close or stdin EOF (SDK transport
+  // does not fire onclose for stdin end/close on its own).
+  const stop = watchStdinShutdown();
+  transport.onclose = stop;
+  await server.connect(transport);
 }
