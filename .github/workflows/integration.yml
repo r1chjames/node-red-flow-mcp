@@ -1,0 +1,68 @@
+name: Integration
+
+# Real Node-RED 5.0.10 container suite (#14). Nightly, on demand, and on every PR
+# (the single container job is cheap enough).
+on:
+  pull_request:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      # Plain git clone instead of actions/checkout: this repo uses the sha256 object
+      # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF: ${{ github.base_ref || github.ref_name }}
+        run: |
+          set -eu
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+          # A PR must test the PR head, not a same-named branch in the base repo.
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+              fetch --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            git checkout --detach FETCH_HEAD
+          fi
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Start Node-RED 5.0.10
+        run: |
+          set -eu
+          token="$(openssl rand -hex 16)"
+          echo "NODE_RED_TOKEN=$token" >> "$GITHUB_ENV"
+          data="$(mktemp -d)"
+          cp test-integration/fixtures/flows.json "$data/flows.json"
+          cp test-integration/settings.cjs "$data/settings.js"
+          chmod -R a+rwX "$data"
+          docker run --detach --name node-red-integration \
+            --publish 1880:1880 \
+            --env NODE_RED_TOKEN="$token" \
+            --volume "$data:/data" \
+            nodered/node-red:5.0.10-debian
+          for _ in $(seq 1 60); do
+            if curl -fsS -H "Authorization: Bearer $token" \
+              -H "Node-RED-API-Version: v2" http://127.0.0.1:1880/flows >/dev/null; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs node-red-integration
+          exit 1
+      - name: Integration tests
+        run: npx vitest run --config vitest.integration.config.ts --reporter=verbose
+      - name: Stop Node-RED
+        if: always()
+        run: |
+          docker logs node-red-integration || true
+          docker rm -f node-red-integration || true
