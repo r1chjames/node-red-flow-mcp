@@ -37,12 +37,18 @@ jobs:
       - name: Build and smoke-test each architecture
         run: |
           set -eu
+          clients="$(mktemp)"
+          printf '[{"client":"smoke","tier":"read","token":"smoke-token"}]\n' > "$clients"
+          chmod 644 "$clients"
           for platform in ${PLATFORMS//,/ }; do
             name="smoke-${platform#linux/}"
             tag="node-red-flow-mcp:$name"
             docker buildx build --platform "$platform" --load -t "$tag" \
               --cache-from type=gha --cache-to type=gha,mode=max .
-            docker run --rm --detach --platform "$platform" --name "$name" -p 3000:3000 "$tag"
+            docker run --rm --detach --platform "$platform" --name "$name" \
+              --env MCP_CLIENTS_FILE=/smoke-clients.json \
+              --volume "$clients:/smoke-clients.json:ro" \
+              -p 3000:3000 "$tag"
             for _ in $(seq 1 30); do
               curl -fsS -o /dev/null http://127.0.0.1:3000/healthz && break
               sleep 1
