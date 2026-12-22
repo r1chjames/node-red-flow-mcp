@@ -54,8 +54,8 @@ moves the other's ground.
 - **GitHub (this repo)**: full access — branches, PRs, issues.
 - **No Docker in the dev pod.** The Paseo pod has no Docker daemon. `npm test` (vitest
   unit + mock tests) must pass locally with zero Docker dependency. Real
-  `nodered/node-red:5.0.10-debian` container tests are CI-only in `integration.yml`
-  (#14) and must never be added to `npm test` or `ci.yml`.
+  `nodered/node-red:5.0.10-debian` container tests live in `test-integration/` and are
+  CI-only in `integration.yml` (#14); never add them to `npm test` or `ci.yml`.
 - **Secrets**: never commit the Node-RED admin token, per-client bearer tokens, a git
   credential, a Loki token or any chart value. Never copy anything from
   `kubernetes-helm-charts` `values.yaml` or a cluster Secret into code, issues, PRs or
