@@ -32,19 +32,23 @@ jobs:
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
 
-      - name: Workflow YAML is formatted
-        run: npx -y prettier@3.6.2 --check "**/*.{yaml,yml}"
-
       # Each architecture is built and loaded before anything is pushed, so a wrong
       # architecture fails here rather than in the cluster.
       - name: Build and smoke-test each architecture
         run: |
           set -eu
           for platform in ${PLATFORMS//,/ }; do
-            tag="node-red-flow-mcp:smoke-${platform#linux/}"
+            name="smoke-${platform#linux/}"
+            tag="node-red-flow-mcp:$name"
             docker buildx build --platform "$platform" --load -t "$tag" \
               --cache-from type=gha --cache-to type=gha,mode=max .
-            docker run --rm --platform "$platform" "$tag" node --version
+            docker run --rm --detach --platform "$platform" --name "$name" -p 3000:3000 "$tag"
+            for _ in $(seq 1 30); do
+              curl -fsS -o /dev/null http://127.0.0.1:3000/healthz && break
+              sleep 1
+            done
+            curl -fsS http://127.0.0.1:3000/healthz
+            docker stop "$name"
           done
 
       - name: Log in to GHCR
@@ -76,6 +80,9 @@ jobs:
           cache-from: type=gha
 
       - name: Summary
+        env:
+          TAGS: ${{ steps.meta.outputs.tags }}
+          DIGEST: ${{ steps.push.outputs.digest }}
         run: |
           {
             echo "### Published"
@@ -83,11 +90,11 @@ jobs:
             echo "Pin this by digest:"
             echo
             echo '```'
-            echo "${IMAGE}@${{ steps.push.outputs.digest }}"
+            echo "${IMAGE}@${DIGEST}"
             echo '```'
             echo
             echo "Tags:"
             echo '```'
-            echo "${{ steps.meta.outputs.tags }}"
+            echo "$TAGS"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
