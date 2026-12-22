@@ -1,5 +1,6 @@
 import { pathToFileURL } from "node:url";
 import { startHttpServer, startStdio } from "./server.js";
+import { registerAllTools } from "./tools/index.js";
 
 export type Transport = "http" | "stdio" | "both";
 
@@ -23,13 +24,13 @@ export function resolveTransport(argv: string[], env: NodeJS.ProcessEnv): Transp
 async function main(): Promise<void> {
   switch (resolveTransport(process.argv, process.env)) {
     case "http":
-      await startHttpServer();
+      await startHttpServer(undefined, registerAllTools);
       break;
     case "stdio":
-      await startStdio();
+      await startStdio(registerAllTools);
       break;
     case "both":
-      await Promise.all([startHttpServer(), startStdio()]);
+      await Promise.all([startHttpServer(undefined, registerAllTools), startStdio(registerAllTools)]);
       break;
   }
 }

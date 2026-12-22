@@ -3,8 +3,9 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z, type ZodRawShape } from "zod";
+import { zodToJsonSchema } from "zod-to-json-schema";
 import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { registerReadPrompts } from "./prompts/read.js";
@@ -164,11 +165,35 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
   const registry = options.registry ?? new ToolRegistry();
   const server = new McpServer({ name: SERVER_NAME, version: SERVER_VERSION });
   const context: ServerContext = { identity, audit, registry };
+  const advertised: Array<{ name: string; description: string; inputSchema?: ZodRawShape }> = [];
   const registrar: ToolRegistrar = {
-    registerTool: (definition) => registerTieredTool(server, context, definition),
+    registerTool: (definition) => {
+      advertised.push({
+        name: definition.name,
+        description: definition.description,
+        inputSchema: definition.inputSchema,
+      });
+      registerTieredTool(server, context, definition);
+    },
   };
   registerReadPrompts(server, identity.tier);
   options.registerTools?.(registrar, context);
+  // The SDK runtime keeps the permissive schema so tier refusal happens before zod
+  // validation, but tools/list must advertise each tool's declared input schema.
+  if (advertised.length > 0) {
+    server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+      tools: advertised.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        inputSchema: tool.inputSchema
+          ? (zodToJsonSchema(z.object(tool.inputSchema), {
+              strictUnions: true,
+              pipeStrategy: "input",
+            }) as { type: "object" } & Record<string, unknown>)
+          : { type: "object" as const },
+      })),
+    }));
+  }
   return server;
 }
 
@@ -284,7 +309,7 @@ export async function startHttpServer(
   });
 }
 
-export async function startStdio(): Promise<void> {
-  const server = createMcpServer();
+export async function startStdio(registerTools?: RegisterTools): Promise<void> {
+  const server = createMcpServer({ registerTools });
   await server.connect(new StdioServerTransport());
 }
