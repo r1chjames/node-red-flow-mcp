@@ -219,6 +219,7 @@ jobs:
             -H 'Content-Type: application/json' --data-binary @/tmp/spike-post.json "$NR_URL/flows" \
             | tee "$EVIDENCE_DIR/rev-conflict.txt"
           cat /tmp/stale-rev-body.txt | tee -a "$EVIDENCE_DIR/rev-conflict.txt"
+          echo
           set -e
 
           echo "== GET /nodes as text/html =="
@@ -234,7 +235,8 @@ jobs:
             "$EVIDENCE_DIR/nodes-json.json" | tee "$EVIDENCE_DIR/nodes-json-summary.json"
 
           echo "== parse RED.nodes.registerType from /nodes HTML (TypeScript AST) =="
-          cat > /tmp/parse-nodes.mjs <<'EOF'
+          # Written inside the repo checkout so Node resolves the repo's typescript package.
+          cat > "$EVIDENCE_DIR/../parse-nodes.mjs" <<'EOF'
           // Parse palette HTML (RED.nodes.registerType) with the TypeScript JS parser.
           import { readFileSync } from "node:fs";
           import ts from "typescript";
@@ -338,7 +340,7 @@ jobs:
             process.exit(1);
           }
           EOF
-          node /tmp/parse-nodes.mjs "$EVIDENCE_DIR/nodes-html.html" > "$EVIDENCE_DIR/nodes-html-parsed.json"
+          node "$EVIDENCE_DIR/../parse-nodes.mjs" "$EVIDENCE_DIR/nodes-html.html" > "$EVIDENCE_DIR/nodes-html-parsed.json"
           jq '{registeredTypes, samples: (.samples | with_entries(.value |= {category, defaultKeys: (.defaultKeys | length), credentials, inputs, outputs, defaults: (.defaults | to_entries[:6] | from_entries)}))}' \
             "$EVIDENCE_DIR/nodes-html-parsed.json" | tee "$EVIDENCE_DIR/nodes-html-summary.json"
 
