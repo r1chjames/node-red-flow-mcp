@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { ERROR_CODES, ERROR_RECOVERY, McpError, isMcpError } from "../src/errors.js";
-import { NodeRedClient } from "../src/nodered/client.js";
+import { NodeRedClient, UpstreamError } from "../src/nodered/client.js";
 import { startMockNodeRed, type MockNodeRed } from "./mock-nodered.js";
 
 let mock: MockNodeRed | undefined;
@@ -15,6 +15,16 @@ async function captureError(p: Promise<unknown>): Promise<McpError> {
     await p;
   } catch (error) {
     if (error instanceof McpError) return error;
+    throw error;
+  }
+  throw new Error("expected failure");
+}
+
+async function captureUpstreamError(p: Promise<unknown>): Promise<UpstreamError> {
+  try {
+    await p;
+  } catch (error) {
+    if (error instanceof UpstreamError) return error;
     throw error;
   }
   throw new Error("expected failure");
@@ -88,6 +98,32 @@ describe("NodeRedClient headers", () => {
       expect(request.headers["accept"]).toBe("application/json");
     }
   });
+
+  it("keeps mandatory headers when request options try to override them", async () => {
+    mock = await startMockNodeRed(() => ({ body: { httpAdminRoot: "" } }));
+    const client = createClient(mock.baseUrl);
+    const request = (
+      client as unknown as {
+        request: (
+          method: string,
+          path: string,
+          opts?: { headers?: Record<string, string> },
+        ) => Promise<unknown>;
+      }
+    ).request.bind(client);
+
+    await request("GET", "/settings", {
+      headers: {
+        authorization: "Bearer attacker",
+        "node-red-api-version": "v1",
+        Accept: "text/plain",
+      },
+    });
+
+    expect(mock.requests[0].headers["authorization"]).toBe("Bearer test-token");
+    expect(mock.requests[0].headers["node-red-api-version"]).toBe("v2");
+    expect(mock.requests[0].headers["accept"]).toBe("application/json");
+  });
 });
 
 describe("NodeRedClient.getFlows", () => {
@@ -105,6 +141,35 @@ describe("NodeRedClient.getFlows", () => {
     const err = await captureError(createClient(mock.baseUrl).getFlows());
     expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
     expect(err.recovery).toBe(ERROR_RECOVERY.ERR_SCHEMA_VALIDATION);
+  });
+
+  it("rejects a whitespace-only rev", async () => {
+    mock = await startMockNodeRed(() => ({ body: { rev: "   ", flows: [] } }));
+    const err = await captureError(createClient(mock.baseUrl).getFlows());
+    expect(err).toBeInstanceOf(McpError);
+    expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(err.recovery).toBe(ERROR_RECOVERY.ERR_SCHEMA_VALIDATION);
+  });
+
+  it("rejects a response missing flows", async () => {
+    mock = await startMockNodeRed(() => ({ body: { rev: "r1" } }));
+    const err = await captureError(createClient(mock.baseUrl).getFlows());
+    expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(err.message).toMatch(/flows array/i);
+  });
+
+  it("rejects a response with non-array flows", async () => {
+    mock = await startMockNodeRed(() => ({ body: { rev: "r1", flows: "nope" } }));
+    const err = await captureError(createClient(mock.baseUrl).getFlows());
+    expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(err.message).toMatch(/flows array/i);
+  });
+
+  it("rejects invalid JSON in a success body", async () => {
+    mock = await startMockNodeRed(() => ({ body: "{not json" }));
+    const err = await captureError(createClient(mock.baseUrl).getFlows());
+    expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(err.message).toMatch(/invalid JSON/i);
   });
 
   it("returns rev and flows for a valid response", async () => {
@@ -153,6 +218,30 @@ describe("NodeRedClient.postFlows", () => {
     expect(mock.requests).toHaveLength(0);
   });
 
+  it("rejects non-string or blank rev values before any request", async () => {
+    mock = await startMockNodeRed(() => ({ body: { rev: "r2" } }));
+    const client = createClient(mock.baseUrl);
+    type PostFlowsInput = Parameters<NodeRedClient["postFlows"]>[0];
+
+    for (const rev of [123, null, {}, "   "]) {
+      const err = await captureError(client.postFlows({ flows: [], rev } as unknown as PostFlowsInput));
+      expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+    expect(mock.requests).toHaveLength(0);
+  });
+
+  it("rejects invalid flows values before any request", async () => {
+    mock = await startMockNodeRed(() => ({ body: { rev: "r2" } }));
+    const client = createClient(mock.baseUrl);
+    type PostFlowsInput = Parameters<NodeRedClient["postFlows"]>[0];
+
+    for (const flows of [undefined, "nope", {}]) {
+      const err = await captureError(client.postFlows({ flows, rev: "r1" } as unknown as PostFlowsInput));
+      expect(err.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+    expect(mock.requests).toHaveLength(0);
+  });
+
   it("rejects a response without a rev", async () => {
     mock = await startMockNodeRed(() => ({ body: {} }));
     const err = await captureError(createClient(mock.baseUrl).postFlows({ flows: [], rev: "r1" }));
@@ -172,6 +261,19 @@ describe("NodeRedClient.postFlows", () => {
       client.postFlows({ flows: [{ id: "n1", type: "change", credentials: null }], rev: "r1" }),
     );
     expect(nil.code).toBe("ERR_CREDENTIAL_RISK");
+
+    type PostFlowsInput = Parameters<NodeRedClient["postFlows"]>[0];
+    const risky = [
+      { id: "n1", type: "change", credentials: { password: "" } },
+      { id: "n1", type: "change", credentials: { password: null } },
+      { id: "n1", type: "change", credentials: [] },
+    ];
+    for (const flow of risky) {
+      const err = await captureError(
+        client.postFlows({ flows: [flow], rev: "r1" } as unknown as PostFlowsInput),
+      );
+      expect(err.code).toBe("ERR_CREDENTIAL_RISK");
+    }
     expect(mock.requests).toHaveLength(0);
   });
 });
@@ -421,15 +523,9 @@ describe("NodeRedClient module management", () => {
 describe("NodeRedClient error mapping", () => {
   it.each([
     [400, "ERR_SCHEMA_VALIDATION"],
-    [401, "ERR_TIER_FORBIDDEN"],
-    [403, "ERR_TIER_FORBIDDEN"],
-    [404, "ERR_CONFIG_REF_MISSING"],
     [409, "ERR_STALE_REV"],
     [422, "ERR_SCHEMA_VALIDATION"],
-    [428, "ERR_SCHEMA_VALIDATION"],
-    [500, "ERR_POST_DEPLOY_ERRORS"],
-    [503, "ERR_POST_DEPLOY_ERRORS"],
-  ] as const)("maps HTTP %i to %s", async (status, expected) => {
+  ] as const)("maps HTTP %i to McpError %s", async (status, expected) => {
     mock = await startMockNodeRed(() => ({
       status,
       body: { code: "upstream_code", message: "upstream boom" },
@@ -447,15 +543,87 @@ describe("NodeRedClient error mapping", () => {
     expect(Object.keys(json).sort()).toEqual(["code", "details", "message", "recovery"]);
   });
 
-  it("maps network failures to ERR_POST_DEPLOY_ERRORS without leaking the token", async () => {
+  it.each([401, 403] as const)(
+    "reports HTTP %i as Node-RED rejecting the sidecar's admin token",
+    async (status) => {
+      mock = await startMockNodeRed(() => ({
+        status,
+        body: { code: "upstream_code", message: "upstream boom" },
+      }));
+      const err = await captureUpstreamError(createClient(mock.baseUrl, "secret-token").getSettings());
+      expect(err).not.toBeInstanceOf(McpError);
+      expect(err.name).toBe("UpstreamError");
+      expect(err.status).toBe(status);
+      expect(err.method).toBe("GET");
+      expect(err.path).toBe("/settings");
+      expect(err.message).toContain("Node-RED rejected the sidecar's admin token");
+      expect(err.message).toContain("not the client tier");
+      expect(err.message).toContain("upstream boom");
+      expect(err.message).not.toContain("secret-token");
+    },
+  );
+
+  it.each([404, 410] as const)("reports HTTP %i as not found with method and path", async (status) => {
+    mock = await startMockNodeRed(() => ({
+      status,
+      body: { code: "upstream_code", message: "upstream boom" },
+    }));
+    const err = await captureUpstreamError(createClient(mock.baseUrl, "secret-token").getSettings());
+    expect(err).not.toBeInstanceOf(McpError);
+    expect(err.status).toBe(status);
+    expect(err.method).toBe("GET");
+    expect(err.path).toBe("/settings");
+    expect(err.message).toContain("GET /settings");
+    expect(err.message).toMatch(/not found/i);
+    expect(err.message).toMatch(/wrong route or id/i);
+    expect(err.message).not.toMatch(/list_config_nodes/i);
+    expect(err.message).not.toContain("secret-token");
+  });
+
+  it.each([408, 429] as const)("reports HTTP %i as transient", async (status) => {
+    mock = await startMockNodeRed(() => ({
+      status,
+      body: { code: "upstream_code", message: "upstream boom" },
+    }));
+    const err = await captureUpstreamError(createClient(mock.baseUrl, "secret-token").getSettings());
+    expect(err).not.toBeInstanceOf(McpError);
+    expect(err.status).toBe(status);
+    expect(err.message).toMatch(/transient/i);
+    expect(err.message).not.toContain("secret-token");
+  });
+
+  it.each([428, 500, 503] as const)(
+    "reports HTTP %i as UpstreamError, not a deploy error",
+    async (status) => {
+      mock = await startMockNodeRed(() => ({
+        status,
+        body: { code: "upstream_code", message: "upstream boom" },
+      }));
+      const err = await captureUpstreamError(createClient(mock.baseUrl, "secret-token").getSettings());
+      expect(err).not.toBeInstanceOf(McpError);
+      expect(err.status).toBe(status);
+      if (status >= 500) {
+        expect(err.message).toMatch(/upstream unavailable/i);
+      } else {
+        expect(err.message).toMatch(/unexpected status/i);
+      }
+      expect(err.message).not.toContain("ERR_POST_DEPLOY_ERRORS");
+      expect(err.message).not.toContain("secret-token");
+    },
+  );
+
+  it("reports network failures as upstream unavailable transport failure", async () => {
     mock = await startMockNodeRed(() => ({ body: {} }));
     const baseUrl = mock.baseUrl;
     await mock.close();
     mock = undefined;
-
-    const err = await captureError(createClient(baseUrl, "secret-token").getSettings());
-    expect(err.code).toBe("ERR_POST_DEPLOY_ERRORS");
-    expect(err.recovery).toBe(ERROR_RECOVERY.ERR_POST_DEPLOY_ERRORS);
+    const err = await captureUpstreamError(createClient(baseUrl, "secret-token").getSettings());
+    expect(err).not.toBeInstanceOf(McpError);
+    expect(err.status).toBeUndefined();
+    expect(err.method).toBe("GET");
+    expect(err.path).toBe("/settings");
+    expect(err.message).toMatch(/upstream unavailable/i);
+    expect(err.message).toMatch(/transport failure/i);
     expect(err.message).not.toContain("secret-token");
   });
 });

@@ -26,12 +26,39 @@ interface RequestOptions {
   json?: boolean;
 }
 
+export class UpstreamError extends Error {
+  readonly status?: number;
+  readonly method: string;
+  readonly path: string;
+  constructor(message: string, opts: { status?: number; method: string; path: string }) {
+    super(message);
+    this.name = "UpstreamError";
+    this.status = opts.status;
+    this.method = opts.method;
+    this.path = opts.path;
+  }
+}
+
+function hasEmptyCredentialValue(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0 || value.some(hasEmptyCredentialValue);
+  if (typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) return true;
+    const values = Object.values(value);
+    return values.length === 0 || values.some(hasEmptyCredentialValue);
+  }
+  return false;
+}
+
 function isEmptyCredentials(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value !== "object" || Array.isArray(value)) return true;
   const proto = Object.getPrototypeOf(value);
   if (proto !== Object.prototype && proto !== null) return true;
-  return Object.keys(value).length === 0;
+  const values = Object.values(value);
+  return values.length === 0 || values.some(hasEmptyCredentialValue);
 }
 
 function assertNoEmptyCredentials(node: { id: string; [key: string]: unknown }): void {
@@ -45,14 +72,7 @@ function assertNoEmptyCredentials(node: { id: string; [key: string]: unknown }):
   }
 }
 
-function upstreamError(status: number, method: string, path: string, body: string): McpError {
-  let code: ErrorCode;
-  if (status === 409) code = "ERR_STALE_REV";
-  else if (status === 401 || status === 403) code = "ERR_TIER_FORBIDDEN";
-  else if (status === 404 || status === 410) code = "ERR_CONFIG_REF_MISSING";
-  else if (status >= 400 && status < 500) code = "ERR_SCHEMA_VALIDATION";
-  else code = "ERR_POST_DEPLOY_ERRORS";
-
+function upstreamError(status: number, method: string, path: string, body: string): McpError | UpstreamError {
   let detail = body.trim();
   let upstreamCode: string | undefined;
   try {
@@ -67,12 +87,30 @@ function upstreamError(status: number, method: string, path: string, body: strin
   }
   detail = detail.trim().slice(0, 300);
 
-  return new McpError(code, `Node-RED ${method} ${path} returned ${status}: ${detail}`, {
-    status,
-    method,
-    path,
-    ...(upstreamCode ? { upstreamCode } : {}),
-  });
+  if (status === 409 || status === 400 || status === 422) {
+    const code: ErrorCode = status === 409 ? "ERR_STALE_REV" : "ERR_SCHEMA_VALIDATION";
+    return new McpError(code, `Node-RED ${method} ${path} returned ${status}: ${detail}`, {
+      status,
+      method,
+      path,
+      ...(upstreamCode ? { upstreamCode } : {}),
+    });
+  }
+
+  let message: string;
+  if (status === 401 || status === 403) {
+    message = `Node-RED ${method} ${path} returned ${status}: Node-RED rejected the sidecar's admin token (not the client tier)`;
+  } else if (status === 404 || status === 410) {
+    message = `Node-RED ${method} ${path} returned ${status}: not found (wrong route or id)`;
+  } else if (status === 408 || status === 429) {
+    message = `Node-RED ${method} ${path} returned ${status}: transient error, retry shortly`;
+  } else if (status >= 500) {
+    message = `Node-RED upstream unavailable: ${method} ${path} returned ${status}`;
+  } else {
+    message = `Node-RED ${method} ${path} returned unexpected status ${status}`;
+  }
+  if (detail) message += `: ${detail}`;
+  return new UpstreamError(message, { status, method, path });
 }
 
 function toInjectProps(payload: Record<string, unknown>): Array<{ p: string; v: unknown; vt: string }> {
@@ -109,30 +147,24 @@ export class NodeRedClient {
   }
 
   private async request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
-    const headers: Record<string, string> = {
-      Authorization: `Bearer ${this.token}`,
-      "Node-RED-API-Version": "v2",
-      Accept: "application/json",
-    };
+    const headers = new Headers(opts.headers);
+    headers.set("Authorization", `Bearer ${this.token}`);
+    headers.set("Node-RED-API-Version", "v2");
+    headers.set("Accept", "application/json");
     let body: string | undefined;
     if (opts.body !== undefined) {
-      headers["Content-Type"] = "application/json";
+      headers.set("Content-Type", "application/json");
       body = JSON.stringify(opts.body);
     }
-    Object.assign(headers, opts.headers);
 
     let response: Response;
     try {
       response = await fetch(this.baseUrl + path, { method, headers, body });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      throw new McpError(
-        "ERR_POST_DEPLOY_ERRORS",
-        `Node-RED admin API ${method} ${path} failed: ${message}`,
-        {
-          method,
-          path,
-        },
+      throw new UpstreamError(
+        `Node-RED upstream unavailable: ${method} ${path} transport failure: ${message}`,
+        { method, path },
       );
     }
 
@@ -157,7 +189,7 @@ export class NodeRedClient {
   async getFlows(): Promise<FlowsResponse> {
     const data = await this.request<Record<string, unknown>>("GET", "/flows");
     const rev = data?.rev;
-    if (typeof rev !== "string" || rev.length === 0) {
+    if (typeof rev !== "string" || rev.trim() === "") {
       throw new McpError(
         "ERR_SCHEMA_VALIDATION",
         "Node-RED GET /flows response is missing a non-empty rev; Node-RED-API-Version: v2 not honoured",
@@ -174,12 +206,18 @@ export class NodeRedClient {
   }
 
   async postFlows(input: PostFlowsRequest): Promise<PostFlowsResult> {
-    if (!input.rev || input.rev.trim() === "") {
+    if (typeof input.rev !== "string" || input.rev.trim() === "") {
       throw new McpError(
         "ERR_SCHEMA_VALIDATION",
         "postFlows requires the live rev; GET /flows first and rebase on 409",
         { method: "POST", path: "/flows" },
       );
+    }
+    if (!Array.isArray(input.flows)) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", "postFlows requires a flows array", {
+        method: "POST",
+        path: "/flows",
+      });
     }
     for (const node of input.flows) {
       assertNoEmptyCredentials(node);
@@ -191,7 +229,7 @@ export class NodeRedClient {
       headers: { "Node-RED-Deployment-Type": deploymentType },
     });
     const rev = data?.rev;
-    if (typeof rev !== "string" || rev.length === 0) {
+    if (typeof rev !== "string" || rev.trim() === "") {
       throw new McpError(
         "ERR_SCHEMA_VALIDATION",
         "Node-RED POST /flows response is missing a non-empty rev",
