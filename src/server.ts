@@ -284,7 +284,7 @@ export async function startHttpServer(
   });
 }
 
-export async function startStdio(): Promise<void> {
-  const server = createMcpServer();
+export async function startStdio(registerTools?: RegisterTools): Promise<void> {
+  const server = createMcpServer({ registerTools });
   await server.connect(new StdioServerTransport());
 }

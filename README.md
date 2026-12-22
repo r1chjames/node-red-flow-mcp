@@ -16,13 +16,15 @@ milestones.
 
 ## Configuration
 
-| Variable              | Default           | Purpose                                                                                                            |
-| --------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `MCP_TRANSPORT`       | `http`            | `http`, `stdio`, `both` or `none`. `none` and unknown values refuse to start. `--stdio` overrides it to `stdio`.   |
-| `MCP_CLIENTS_FILE`    | required for HTTP | JSON file of bearer tokens and tiers. Startup fails fast when it is missing, unreadable or invalid.                |
-| `AUDIT_LOG_PATH`      | `audit.jsonl`     | Append-only JSONL audit log; arguments are stored only as a SHA-256 hash.                                          |
-| `AUDIT_LOG_MAX_BYTES` | `5242880`         | Rotates the audit log to numbered `.1`, `.2`, … before a record would exceed this size (up to 5 kept generations). |
-| `PORT`                | `3000`            | HTTP listen port for `/mcp` and `/healthz`.                                                                        |
+| Variable              | Default                 | Purpose                                                                                                            |
+| --------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `MCP_TRANSPORT`       | `http`                  | `http`, `stdio`, `both` or `none`. `none` and unknown values refuse to start. `--stdio` overrides it to `stdio`.   |
+| `MCP_CLIENTS_FILE`    | required for HTTP       | JSON file of bearer tokens and tiers. Startup fails fast when it is missing, unreadable or invalid.                |
+| `AUDIT_LOG_PATH`      | `audit.jsonl`           | Append-only JSONL audit log; arguments are stored only as a SHA-256 hash.                                          |
+| `AUDIT_LOG_MAX_BYTES` | `5242880`               | Rotates the audit log to numbered `.1`, `.2`, … before a record would exceed this size (up to 5 kept generations). |
+| `PORT`                | `3000`                  | HTTP listen port for `/mcp` and `/healthz`.                                                                        |
+| `NODERED_URL`         | `http://127.0.0.1:1880` | Admin API v2 base URL of the Node-RED instance the sidecar inspects.                                               |
+| `NODERED_TOKEN`       | required for tools      | Node-RED admin token, held only by the sidecar. Tool calls return a clear `isError` result when it is unset.       |
 
 A minimal `clients.json` (keep it out of git and mount it into the sidecar):
 
