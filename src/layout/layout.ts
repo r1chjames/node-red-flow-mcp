@@ -357,18 +357,8 @@ function layoutFlow(
     result.recomputed_group_ids.push(group.id);
   };
 
-  const deferredGroups: NodeRedNode[] = [];
-  for (const group of orderedGroups) {
-    if (!shouldRecomputeGroup(group)) continue;
-    // Wait for nested coordless groups, which get their geometry in the second pass.
-    const pendingNested = groupMemberIdsOf(group).some((id) => {
-      const nested = groupById.get(id);
-      return nested !== undefined && !groupHasGeometry(nested);
-    });
-    const rects = pendingNested ? [] : collectGroupRects(group);
-    if (rects.length > 0) applyGroupRects(group, rects);
-    else deferredGroups.push(group);
-  }
+  // Recompute every touched group bottom-up after coordless children have geometry.
+  const deferredGroups = orderedGroups.filter((group) => shouldRecomputeGroup(group));
   for (const group of deferredGroups) {
     const rects = collectGroupRects(group);
     if (rects.length > 0) applyGroupRects(group, rects);

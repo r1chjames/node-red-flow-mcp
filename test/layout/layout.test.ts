@@ -505,25 +505,37 @@ describe("layoutFlows layout behavior", () => {
     expect(rectsOverlap(loneNode, outerNode)).toBe(false);
   });
 
-  it("defers a parent group until its coordless empty child group has geometry", () => {
+  it("recomputes multi-level groups bottom-up after coordless children have geometry", () => {
     const tab = flowTab("tab1");
     const b = makeNode("b", "debug", "tab1");
     const inner = makeNode("inner", "group", "tab1");
     inner.nodes = [];
+    const mid = makeNode("mid", "group", "tab1");
+    mid.nodes = ["inner", "b"];
+    mid.x = 500;
+    mid.y = 500;
+    mid.w = 200;
+    mid.h = 200;
     const outer = makeNode("outer", "group", "tab1");
-    outer.nodes = ["inner", "b"];
+    outer.nodes = ["mid"];
 
-    const result = layoutFlows([tab, b, inner, outer]);
+    const result = layoutFlows([tab, b, inner, mid, outer]);
+    const midNode = nodeOf(result.flows, "mid");
     const outerNode = nodeOf(result.flows, "outer");
     const innerNode = nodeOf(result.flows, "inner");
-    expect(outerNode.x as number).toBeLessThanOrEqual((innerNode.x as number) - GROUP_PADDING);
-    expect(outerNode.y as number).toBeLessThanOrEqual((innerNode.y as number) - GROUP_PADDING);
-    expect((outerNode.x as number) + (outerNode.w as number)).toBeGreaterThanOrEqual(
-      (innerNode.x as number) + (innerNode.w as number) + GROUP_PADDING,
-    );
-    expect((outerNode.y as number) + (outerNode.h as number)).toBeGreaterThanOrEqual(
-      (innerNode.y as number) + (innerNode.h as number) + GROUP_PADDING,
-    );
+    for (const [parent, child] of [
+      [midNode, innerNode],
+      [outerNode, midNode],
+    ] as const) {
+      expect(parent.x as number).toBeLessThanOrEqual((child.x as number) - GROUP_PADDING);
+      expect(parent.y as number).toBeLessThanOrEqual((child.y as number) - GROUP_PADDING);
+      expect((parent.x as number) + (parent.w as number)).toBeGreaterThanOrEqual(
+        (child.x as number) + (child.w as number) + GROUP_PADDING,
+      );
+      expect((parent.y as number) + (parent.h as number)).toBeGreaterThanOrEqual(
+        (child.y as number) + (child.h as number) + GROUP_PADDING,
+      );
+    }
   });
 
   it("lays out 30 nodes with mixed untouched coordinates and branched new nodes", () => {
