@@ -113,8 +113,12 @@ describe("snapshot and clear", () => {
 
     const before = buffer.stats();
     all.pop();
-    if (all.length > 0) all[0].topic = "mutated";
+    if (all.length > 0) {
+      all[0].topic = "mutated";
+      all[0].data.n = 999;
+    }
     debugOnly[0].topic = "mutated";
+    debugOnly[0].data.n = 999;
     const after = buffer.stats();
     expect(after).toEqual(before);
     expect(buffer.snapshot().map((e) => e.topic)).toEqual([
@@ -123,6 +127,7 @@ describe("snapshot and clear", () => {
       "debug/c",
       "notification/d",
     ]);
+    expect(buffer.snapshot().map((e) => e.data.n)).toEqual([1, 2, 3, 4]);
 
     buffer.clear();
     const cleared = buffer.stats();

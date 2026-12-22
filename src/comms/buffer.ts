@@ -53,6 +53,14 @@ function measureBytes(topic: string, data: Record<string, unknown>): number {
   return Buffer.byteLength(topic, "utf8") + Buffer.byteLength(serialized, "utf8");
 }
 
+function cloneData(data: Record<string, unknown>): Record<string, unknown> {
+  try {
+    return JSON.parse(JSON.stringify(data)) as Record<string, unknown>;
+  } catch {
+    return { ...data };
+  }
+}
+
 export class CommsRingBuffer {
   private readonly maxEntriesPerCategory: number;
   private readonly maxTotalBytes: number;
@@ -119,7 +127,7 @@ export class CommsRingBuffer {
         category: c,
         topic,
         timestamp,
-        data,
+        data: cloneData(data),
         bytes,
       }));
   }

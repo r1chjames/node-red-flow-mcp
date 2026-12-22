@@ -127,6 +127,7 @@ describe("CommsClient against mock server", () => {
         url: server.url,
         token: "secret-token",
         backoff: { initialMs: 50, maxMs: 100, jitter: 0 },
+        authTimeoutMs: 25,
         logger: noopLogger,
       });
       client.start();
@@ -180,6 +181,7 @@ describe("CommsClient against mock server", () => {
         url: server.url,
         token: "tok",
         backoff: { initialMs: 10, maxMs: 20, jitter: 0 },
+        authTimeoutMs: 25,
         logger: noopLogger,
       });
       client.start();
@@ -243,6 +245,116 @@ describe("CommsClient with fake socket", () => {
       expect(client.buffer.snapshot("debug").map((e) => e.topic)).toEqual(["debug/ok"]);
     } finally {
       client.stop();
+    }
+  });
+
+  it("waits for auth resolution before sending subscribes and before connected", async () => {
+    const factory = new FakeFactory();
+    const clock = new FakeClock();
+    const client = new CommsClient({
+      url: "ws://test/comms",
+      token: "secret",
+      wsFactory: factory.create,
+      clock,
+      authTimeoutMs: 50,
+      logger: noopLogger,
+    });
+    try {
+      client.start();
+      const socket = factory.sockets[0];
+      socket.emitOpen();
+      expect(socket.sent).toEqual([JSON.stringify({ auth: "secret" })]);
+      expect(client.state).toBe("connecting");
+
+      let settled = false;
+      const pending = client.waitForConnected(10).then((value) => {
+        settled = true;
+        return value;
+      });
+      await flush();
+      expect(settled).toBe(false);
+      expect(socket.sent).toHaveLength(1);
+
+      socket.emitMessage(JSON.stringify({ auth: "ok" }));
+      expect(await pending).toBe(true);
+      expect(settled).toBe(true);
+      expect(client.state).toBe("connected");
+      expect(socket.sent).toEqual([
+        JSON.stringify({ auth: "secret" }),
+        JSON.stringify({ subscribe: "debug/#" }),
+        JSON.stringify({ subscribe: "status/#" }),
+        JSON.stringify({ subscribe: "notification/#" }),
+      ]);
+    } finally {
+      client.stop();
+    }
+  });
+
+  it("subscribes after the auth grace timeout when the server sends no ack", () => {
+    const factory = new FakeFactory();
+    const clock = new FakeClock();
+    const client = new CommsClient({
+      url: "ws://test/comms",
+      token: "secret",
+      wsFactory: factory.create,
+      clock,
+      authTimeoutMs: 50,
+      logger: noopLogger,
+    });
+    try {
+      client.start();
+      const socket = factory.sockets[0];
+      socket.emitOpen();
+      expect(socket.sent).toHaveLength(1);
+      expect(client.state).toBe("connecting");
+      clock.advance(49);
+      expect(socket.sent).toHaveLength(1);
+      expect(client.state).toBe("connecting");
+      clock.advance(1);
+      expect(client.state).toBe("connected");
+      expect(socket.sent).toEqual([
+        JSON.stringify({ auth: "secret" }),
+        JSON.stringify({ subscribe: "debug/#" }),
+        JSON.stringify({ subscribe: "status/#" }),
+        JSON.stringify({ subscribe: "notification/#" }),
+      ]);
+    } finally {
+      client.stop();
+    }
+  });
+
+  it("does not resolve waitForConnected when auth fails or closes during the handshake", async () => {
+    const cases: Array<(socket: FakeSocket) => void> = [
+      (socket) => socket.emitMessage(JSON.stringify({ auth: "fail" })),
+      (socket) => socket.emitClose(4003, "Invalid token"),
+    ];
+    for (const trigger of cases) {
+      const factory = new FakeFactory();
+      const clock = new FakeClock();
+      const client = new CommsClient({
+        url: "ws://test/comms",
+        token: "bad",
+        wsFactory: factory.create,
+        clock,
+        authTimeoutMs: 50,
+        logger: noopLogger,
+      });
+      try {
+        client.start();
+        const socket = factory.sockets[0];
+        socket.emitOpen();
+        const pending = client.waitForConnected(10);
+        trigger(socket);
+        expect(await pending).toBe(false);
+        expect(client.state).toBe("auth_failed");
+        expect(client.authError).toBeInstanceOf(CommsAuthError);
+        expect(socket.sent).toEqual([JSON.stringify({ auth: "bad" })]);
+        expect(clock.timers).toHaveLength(0);
+        clock.advance(60000);
+        expect(factory.sockets).toHaveLength(1);
+      } finally {
+        client.stop();
+      }
     }
   });
 
@@ -378,6 +490,60 @@ describe("CommsClient with fake socket", () => {
       } finally {
         client.stop();
       }
+    }
+  });
+
+  it("clamps jittered reconnect delay to maxMs", () => {
+    const factory = new FakeFactory();
+    const clock = new FakeClock();
+    const client = new CommsClient({
+      url: "ws://test/comms",
+      wsFactory: factory.create,
+      clock,
+      random: () => 1,
+      backoff: { initialMs: 100, maxMs: 400, factor: 2, jitter: 0.2 },
+      logger: noopLogger,
+    });
+    try {
+      client.start();
+      factory.sockets[0].emitOpen();
+      factory.sockets[0].emitClose(1006, "");
+      expect(client.lastReconnectDelayMs).toBe(120);
+      clock.advance(120);
+      factory.sockets[1].emitClose(1006, "");
+      expect(client.lastReconnectDelayMs).toBe(240);
+      clock.advance(240);
+      factory.sockets[2].emitClose(1006, "");
+      expect(client.lastReconnectDelayMs).toBe(400);
+      clock.advance(400);
+      expect(factory.sockets).toHaveLength(4);
+    } finally {
+      client.stop();
+    }
+  });
+
+  it("enters auth_failed on close 1008 when a token is configured", () => {
+    const factory = new FakeFactory();
+    const clock = new FakeClock();
+    const client = new CommsClient({
+      url: "ws://test/comms",
+      token: "tok",
+      wsFactory: factory.create,
+      clock,
+      authTimeoutMs: 250,
+      logger: noopLogger,
+    });
+    try {
+      client.start();
+      factory.sockets[0].emitOpen();
+      factory.sockets[0].emitClose(1008, "policy violation");
+      expect(client.state).toBe("auth_failed");
+      expect(client.authError).toBeInstanceOf(CommsAuthError);
+      expect(clock.timers).toHaveLength(0);
+      clock.advance(60000);
+      expect(factory.sockets).toHaveLength(1);
+    } finally {
+      client.stop();
     }
   });
 

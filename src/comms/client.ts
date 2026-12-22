@@ -81,6 +81,8 @@ export interface CommsClientOptions {
   clock?: CommsClock;
   random?: () => number;
   logger?: (message: string, error?: unknown) => void;
+  /** Grace period for servers that do not acknowledge `{auth}` before subscribing. */
+  authTimeoutMs?: number;
 }
 
 export interface CommsClientStats {
@@ -114,10 +116,13 @@ export class CommsClient {
   private readonly clock: CommsClock;
   private readonly random: () => number;
   private readonly logger: (message: string, error?: unknown) => void;
+  private readonly authTimeoutMs: number;
 
   private socket?: CommsSocket;
   private socketListeners: Array<[string, (event: unknown) => void]> = [];
   private reconnectTimer?: unknown;
+  private authTimer?: unknown;
+  private awaitingAuth = false;
   private manualStop = false;
   private readonly stateWaiters = new Set<() => void>();
 
@@ -130,6 +135,7 @@ export class CommsClient {
     this.backoff = { ...DEFAULT_COMMS_BACKOFF, ...options.backoff };
     this.clock = options.clock ?? defaultCommsClock;
     this.random = options.random ?? Math.random;
+    this.authTimeoutMs = options.authTimeoutMs ?? 250;
     this.logger =
       options.logger ??
       ((message, error) => {
@@ -148,6 +154,8 @@ export class CommsClient {
   stop(): void {
     this.manualStop = true;
     this.clearReconnectTimer();
+    this.clearAuthTimer();
+    this.awaitingAuth = false;
     const socket = this.socket;
     if (socket !== undefined) {
       this.detachSocket(socket);
@@ -202,6 +210,8 @@ export class CommsClient {
   }
 
   private openSocket(targetState: "connecting" | "reconnecting"): void {
+    this.clearAuthTimer();
+    this.awaitingAuth = false;
     this.setState(targetState);
     let socket: CommsSocket;
     try {
@@ -236,25 +246,58 @@ export class CommsClient {
     this.socketListeners = [];
   }
 
+  private hasToken(): boolean {
+    return this.token !== undefined && this.token !== "";
+  }
+
+  private clearAuthTimer(): void {
+    if (this.authTimer !== undefined) {
+      this.clock.clearTimeout(this.authTimer);
+      this.authTimer = undefined;
+    }
+  }
+
   private handleOpen(socket: CommsSocket): void {
     if (this.socket !== socket) return;
     this.reconnectAttempt = 0;
-    this.setState("connected");
     try {
-      if (this.token !== undefined && this.token !== "") {
+      if (this.hasToken()) {
+        // Wait for auth resolution (ack/fail/close/grace timeout) before subscribing or
+        // marking connected, so waitForConnected never resolves on an unauthenticated socket.
+        this.awaitingAuth = true;
         socket.send(JSON.stringify({ auth: this.token }));
+        this.authTimer = this.clock.setTimeout(() => {
+          this.authTimer = undefined;
+          if (this.socket === socket && this.awaitingAuth) this.completeHandshake(socket);
+        }, this.authTimeoutMs);
+        return;
       }
-      for (const topic of this.subscriptions) {
-        socket.send(JSON.stringify({ subscribe: topic }));
-      }
+      this.completeHandshake(socket);
     } catch (error) {
       this.handleSocketFailure(socket, error);
     }
   }
 
+  private completeHandshake(socket: CommsSocket): void {
+    if (this.socket !== socket || this.state === "auth_failed" || this.state === "connected") return;
+    this.clearAuthTimer();
+    this.awaitingAuth = false;
+    try {
+      for (const topic of this.subscriptions) {
+        socket.send(JSON.stringify({ subscribe: topic }));
+      }
+    } catch (error) {
+      this.handleSocketFailure(socket, error);
+      return;
+    }
+    this.setState("connected");
+  }
+
   private handleSocketFailure(socket: CommsSocket, error: unknown): void {
     if (this.socket !== socket) return;
     this.lastError = toError(error);
+    this.clearAuthTimer();
+    this.awaitingAuth = false;
     this.detachSocket(socket);
     this.socket = undefined;
     try {
@@ -314,7 +357,10 @@ export class CommsClient {
     const msg = parsed as Record<string, unknown>;
 
     if ("auth" in msg) {
-      if (msg.auth === "ok" || msg.auth === true) return;
+      if (msg.auth === "ok" || msg.auth === true) {
+        this.completeHandshake(socket);
+        return;
+      }
       this.failAuth(typeof msg.auth === "string" ? msg.auth : String(msg.auth));
       return;
     }
@@ -339,16 +385,24 @@ export class CommsClient {
 
   private handleClose(socket: CommsSocket, event: unknown): void {
     if (this.socket !== socket) return;
+    this.clearAuthTimer();
+    this.awaitingAuth = false;
     this.detachSocket(socket);
     this.socket = undefined;
     const e = event as { code?: unknown; reason?: unknown } | null;
     const code = typeof e?.code === "number" ? e.code : 0;
     const reason = typeof e?.reason === "string" ? e.reason : "";
-    if (code === 4001 || code === 4003 || /auth|token|unauthori[sz]ed|forbidden/i.test(reason)) {
-      this.failAuth(reason);
+    if (this.isAuthFailureClose(code, reason)) {
+      this.failAuth(reason === "" ? `close code ${code}` : reason);
       return;
     }
     if (!this.manualStop && this.state !== "auth_failed") this.scheduleReconnect();
+  }
+
+  private isAuthFailureClose(code: number, reason: string): boolean {
+    if (code === 4001 || code === 4003) return true;
+    if (/auth|token|unauthori[sz]ed|forbidden/i.test(reason)) return true;
+    return this.hasToken() && code === 1008;
   }
 
   private failAuth(reason: string): void {
@@ -357,6 +411,8 @@ export class CommsClient {
     this.authError = error;
     this.lastError = error;
     this.clearReconnectTimer();
+    this.clearAuthTimer();
+    this.awaitingAuth = false;
     const socket = this.socket;
     if (socket !== undefined) {
       this.detachSocket(socket);
@@ -378,7 +434,8 @@ export class CommsClient {
       this.backoff.initialMs * Math.pow(this.backoff.factor, this.reconnectAttempt - 1),
     );
     const jitter = this.backoff.jitter;
-    const delay = Math.max(0, Math.round(base * (1 - jitter + this.random() * jitter * 2)));
+    const jittered = base * (1 - jitter + this.random() * jitter * 2);
+    const delay = Math.min(this.backoff.maxMs, Math.max(0, Math.round(jittered)));
     this.lastReconnectDelayMs = delay;
     this.setState("reconnecting");
     this.reconnectTimer = this.clock.setTimeout(() => {

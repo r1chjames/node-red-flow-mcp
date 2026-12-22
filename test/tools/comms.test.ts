@@ -13,6 +13,7 @@ import { ToolRegistry } from "../../src/tiers.js";
 import {
   registerCommsTools,
   setSharedCommsClient,
+  stopSharedCommsClient,
   type CommsClientLike,
   type CommsToolsOptions,
 } from "../../src/tools/comms.js";
@@ -159,6 +160,8 @@ describe("comms tool registration", () => {
     expect(Object.keys(debugSchema.properties).sort()).toEqual(["flow", "level", "node", "since"]);
     expect(debugSchema.required).toBeUndefined();
     expect(Array.isArray(debugSchema.properties.level?.anyOf)).toBe(true);
+    expect(JSON.stringify(debugSchema.properties.level)).toContain("warning");
+    expect(JSON.stringify(debugSchema.properties.level)).toContain("debug");
 
     const getStatus = listed.tools.find((tool) => tool.name === "get_status");
     const statusSchema = getStatus?.inputSchema as {
@@ -236,6 +239,9 @@ describe("get_debug filtering", () => {
     expect(await ids({ level: "error" })).toEqual(["n1"]);
     expect(await ids({ level: 2 })).toEqual(["n2", "n3"]);
     expect(await ids({ level: "warn" })).toEqual(["n2", "n3"]);
+    expect(await ids({ level: "warning" })).toEqual(["n2", "n3"]);
+    expect(await ids({ level: "info" })).toEqual(["n1"]);
+    expect(await ids({ level: "debug" })).toEqual(["n1"]);
     expect(await ids({ flow: "tab_1", level: "info" })).toEqual(["n1"]);
   });
 
@@ -380,6 +386,50 @@ describe("comms error handling", () => {
     expect(emptySince.json.code).toBe("ERR_SCHEMA_VALIDATION");
   });
 
+  it("returns a structured error when NODERED_TOKEN is missing", async () => {
+    const savedUrl = process.env.NODERED_URL;
+    const savedToken = process.env.NODERED_TOKEN;
+    try {
+      setSharedCommsClient(undefined);
+      process.env.NODERED_URL = "http://127.0.0.1:1880";
+      delete process.env.NODERED_TOKEN;
+      const { client } = await connectServer((registrar, context) => registerCommsTools(registrar, context));
+      for (const tool of ["get_debug", "get_status"]) {
+        const result = await callTool(client, tool);
+        expect(result.isError).toBe(true);
+        expect(result.json).toMatchObject({ upstream: true });
+        expect(String(result.json.message)).toContain("NODERED_TOKEN");
+      }
+    } finally {
+      setSharedCommsClient(undefined);
+      if (savedUrl === undefined) delete process.env.NODERED_URL;
+      else process.env.NODERED_URL = savedUrl;
+      if (savedToken === undefined) delete process.env.NODERED_TOKEN;
+      else process.env.NODERED_TOKEN = savedToken;
+    }
+  });
+
+  it("returns a structured error when NODERED_URL is malformed", async () => {
+    const savedUrl = process.env.NODERED_URL;
+    const savedToken = process.env.NODERED_TOKEN;
+    try {
+      setSharedCommsClient(undefined);
+      process.env.NODERED_URL = "not-a-url";
+      process.env.NODERED_TOKEN = "tok";
+      const { client } = await connectServer((registrar, context) => registerAllTools(registrar, context));
+      const result = await callTool(client, "get_debug");
+      expect(result.isError).toBe(true);
+      expect(result.json).toMatchObject({ upstream: true });
+      expect(String(result.json.message)).toMatch(/Invalid URL/i);
+    } finally {
+      setSharedCommsClient(undefined);
+      if (savedUrl === undefined) delete process.env.NODERED_URL;
+      else process.env.NODERED_URL = savedUrl;
+      if (savedToken === undefined) delete process.env.NODERED_TOKEN;
+      else process.env.NODERED_TOKEN = savedToken;
+    }
+  });
+
   it("stops the previous shared client when replaced or cleared", () => {
     const { client: first } = makeClient();
     const { client: second } = makeClient();
@@ -391,5 +441,14 @@ describe("comms error handling", () => {
 
     setSharedCommsClient(undefined);
     expect(second.stopCalls).toBe(1);
+  });
+
+  it("stopSharedCommsClient stops and clears the shared client", () => {
+    const { client: fake } = makeClient();
+    setSharedCommsClient(fake);
+    stopSharedCommsClient();
+    expect(fake.stopCalls).toBe(1);
+    stopSharedCommsClient();
+    expect(fake.stopCalls).toBe(1);
   });
 });

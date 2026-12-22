@@ -42,12 +42,24 @@ export function setSharedCommsClient(client: CommsClientLike | undefined): void 
   sharedClient = client;
 }
 
+export function stopSharedCommsClient(): void {
+  if (sharedClient !== undefined) {
+    sharedClient.stop();
+    sharedClient = undefined;
+  }
+}
+
+/** Mirrors inspect tools: NODERED_TOKEN is required for tool calls (README). */
 export function getSharedCommsClient(): CommsClientLike {
   if (sharedClient === undefined) {
-    sharedClient = new CommsClient({
-      url: commsUrlFromBaseUrl(process.env.NODERED_URL?.trim() || DEFAULT_NODERED_URL),
-      token: process.env.NODERED_TOKEN?.trim() || undefined,
-    });
+    const baseUrl = process.env.NODERED_URL?.trim() || DEFAULT_NODERED_URL;
+    const token = process.env.NODERED_TOKEN?.trim();
+    if (!token) {
+      throw new Error(
+        "node-red-flow-mcp: NODERED_TOKEN is not configured; cannot reach the Node-RED /comms WebSocket",
+      );
+    }
+    sharedClient = new CommsClient({ url: commsUrlFromBaseUrl(baseUrl), token });
   }
   return sharedClient;
 }
@@ -60,16 +72,22 @@ function errorResult(payload: Record<string, unknown>): CallToolResult {
   return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
 }
 
-async function invoke(client: CommsClientLike, action: () => Promise<unknown>): Promise<CallToolResult> {
+async function invoke(
+  getClient: () => CommsClientLike,
+  action: (client: CommsClientLike) => Promise<unknown>,
+): Promise<CallToolResult> {
+  let client: CommsClientLike | undefined;
   try {
-    return ok(await action());
+    client = getClient();
+    return ok(await action(client));
   } catch (error) {
     if (isMcpError(error)) return errorResult(error.toJSON());
+    const statePayload = client !== undefined ? { state: client.state } : {};
     if (error instanceof CommsAuthError) {
       return errorResult({
         upstream: true,
         auth_failed: true,
-        state: client.state,
+        ...statePayload,
         message: error.message,
       });
     }
@@ -78,14 +96,14 @@ async function invoke(client: CommsClientLike, action: () => Promise<unknown>): 
         upstream: true,
         method: "WS",
         path: "/comms",
-        state: client.state,
+        ...statePayload,
         message: error.message,
       });
     }
     if (error instanceof Error) {
-      return errorResult({ upstream: true, state: client.state, message: error.message });
+      return errorResult({ upstream: true, ...statePayload, message: error.message });
     }
-    return errorResult({ upstream: true, state: client.state, message: String(error) });
+    return errorResult({ upstream: true, ...statePayload, message: String(error) });
   }
 }
 
@@ -223,13 +241,12 @@ export function registerCommsTools(
       node: z.string().min(1).optional().describe("node id or name"),
       flow: z.string().min(1).optional().describe("flow/tab id (z)"),
       level: z
-        .union([z.number().int().min(1).max(3), z.enum(["error", "warn", "info"])])
+        .union([z.number().int().min(1).max(3), z.enum(["error", "warn", "warning", "info", "debug"])])
         .optional()
-        .describe("severity: 1=error, 2=warn, 3=info, or name"),
+        .describe("severity: 1=error, 2=warn, 3=info, or name (warning→warn, debug→info)"),
     },
     (args) => {
-      const client = getClient();
-      return invoke(client, async () => {
+      return invoke(getClient, async (client) => {
         await ensureConnected(client, waitTimeoutMs);
         const nowMs = Date.now();
         const sinceMs = args.since !== undefined ? parseSince(args.since, nowMs) : undefined;
@@ -268,8 +285,7 @@ export function registerCommsTools(
       flow: z.string().min(1).optional().describe("flow/tab id (z)"),
     },
     (args) => {
-      const client = getClient();
-      return invoke(client, async () => {
+      return invoke(getClient, async (client) => {
         await ensureConnected(client, waitTimeoutMs);
         const latest = new Map<string, Record<string, unknown>>();
         for (const event of client.buffer.snapshot("status")) {
