@@ -638,6 +638,9 @@ describe("error surfacing", () => {
         "draft_begin",
         "draft_discard",
         "draft_patch",
+        "draft_diff",
+        "draft_export",
+        "draft_rebase",
       ].sort(),
     );
 

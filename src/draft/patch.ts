@@ -1056,6 +1056,7 @@ export async function draftPatch(deps: { store: DraftStore }, input: DraftPatchI
     at: new Date(now()).toISOString(),
     touched: result.touched,
     summary: `${input.ops.length} op(s) applied`,
+    ops: structuredClone(input.ops),
   };
   const candidate: Draft = {
     ...draft,

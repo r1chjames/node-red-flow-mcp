@@ -1,5 +1,6 @@
 import type { NodeRedNode } from "../nodered/types.js";
 import type { Tier } from "../tiers.js";
+import type { PatchOp } from "./patch.js";
 
 /** Client that began the draft and its tier at begin time. */
 export interface DraftOwner {
@@ -15,6 +16,8 @@ export interface DraftOpRecord {
   /** Affected node/flow ids. */
   touched: string[];
   summary?: string;
+  /** Applied PatchOp payloads for rebase replay; absent on records written before #20. */
+  ops?: PatchOp[];
 }
 
 export interface Draft {

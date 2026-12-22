@@ -1,8 +1,11 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { buildDraftExport, computeDraftDiff, renderMermaidFlowchart } from "../diff/index.js";
 import { draftPatch, type PatchOp, type PatchSchemaSource } from "../draft/patch.js";
+import { draftRebase } from "../draft/rebase.js";
 import { draftBegin, draftDiscard, type FlowSource } from "../draft/session.js";
 import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
+import { McpError } from "../errors.js";
 import { PaletteCache, type PaletteSource } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { clientFromEnv, invoke } from "./inspect.js";
@@ -195,6 +198,123 @@ export function registerDraftTools(
           },
         ),
       ),
+  );
+
+  stageTool(
+    registrar,
+    "draft_diff",
+    "Diff the staged draft against live Node-RED flows: summary lines per flow, detailed node/field changes with unified diffs for function/template bodies, or a Mermaid flowchart (added/modified/removed classes). Returns ERR_STALE_REV when live rev differs from draft base_rev.",
+    {
+      draft_id: z.string().min(1).describe("draft id returned by draft_begin"),
+      format: z
+        .enum(["summary", "detailed", "mermaid"])
+        .optional()
+        .describe("diff view; defaults to summary"),
+    },
+    (args, context) =>
+      invoke(async () => {
+        const draft = getStore().get(args.draft_id, context.identity.client);
+        const live = await getClient().getFlows();
+        if (live.rev !== draft.base_rev) {
+          throw new McpError(
+            "ERR_STALE_REV",
+            `live rev ${live.rev} differs from draft base_rev ${draft.base_rev}; call draft_rebase first`,
+            { draft_id: draft.draft_id, base_rev: draft.base_rev, live_rev: live.rev },
+          );
+        }
+        const format = args.format ?? "summary";
+        const diff = computeDraftDiff(live.flows, draft.flows, draft.base_rev);
+        if (format === "mermaid") {
+          return {
+            draft_id: draft.draft_id,
+            format,
+            base_rev: draft.base_rev,
+            changed: diff.changed,
+            totals: diff.totals,
+            mermaid: renderMermaidFlowchart(live.flows, draft.flows),
+          };
+        }
+        if (format === "detailed") {
+          return {
+            draft_id: draft.draft_id,
+            format,
+            base_rev: draft.base_rev,
+            changed: diff.changed,
+            totals: diff.totals,
+            flows: diff.flows.map((flow) => ({
+              flow_id: flow.flow_id,
+              label: flow.label,
+              type: flow.type,
+              changed: flow.changed,
+              lines: flow.lines,
+              added: flow.added,
+              modified: flow.modified,
+              removed: flow.removed,
+            })),
+          };
+        }
+        return {
+          draft_id: draft.draft_id,
+          format,
+          base_rev: draft.base_rev,
+          changed: diff.changed,
+          totals: diff.totals,
+          flows: diff.flows.map((flow) => ({
+            flow_id: flow.flow_id,
+            label: flow.label,
+            type: flow.type,
+            changed: flow.changed,
+            lines: flow.lines,
+            added: flow.added.map((node) => node.id),
+            modified: flow.modified.map((node) => ({
+              id: node.id,
+              fields: (node.fields ?? []).map((change) => change.field),
+            })),
+            removed: flow.removed.map((node) => node.id),
+          })),
+        };
+      }),
+  );
+
+  stageTool(
+    registrar,
+    "draft_export",
+    "Return paste-ready Node-RED import JSON for one tab/subflow (flow_id must be inside the draft's flow_ids scope) or the draft's scope: tab node, contained nodes/groups/comments, referenced subflow definitions and referenced config nodes once globally. No credentials or draft metadata.",
+    {
+      draft_id: z.string().min(1).describe("draft id returned by draft_begin"),
+      flow_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("tab/subflow id to export; omit to export the draft's flow_ids scope or all flows"),
+    },
+    (args, context) =>
+      invoke(async () =>
+        buildDraftExport(getStore().get(args.draft_id, context.identity.client), args.flow_id),
+      ),
+  );
+
+  stageTool(
+    registrar,
+    "draft_rebase",
+    "Re-fetch live flows after ERR_STALE_REV and replay the draft's ordered patch ops against the new base atomically. No-op when rev matches; named conflicts (op_index, op, target_id, message) leave the draft untouched.",
+    { draft_id: z.string().min(1).describe("draft id returned by draft_begin") },
+    (args, context) =>
+      invoke(async () => {
+        const client = getClient() as FlowSource & Partial<PaletteSource>;
+        let schemas: PatchSchemaSource | undefined = options.schemas;
+        if (
+          schemas === undefined &&
+          typeof client.getNodes === "function" &&
+          typeof client.getNodesHtml === "function"
+        ) {
+          schemas = getSchemas();
+        }
+        return draftRebase(
+          { store: getStore(), client, ...(schemas !== undefined ? { schemas } : {}) },
+          { draft_id: args.draft_id, ownerClient: context.identity.client },
+        );
+      }),
   );
 
   stageTool(

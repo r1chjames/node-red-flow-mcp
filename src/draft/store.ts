@@ -89,6 +89,10 @@ function isDraftOpRecord(value: unknown): value is DraftOpRecord {
     return false;
   }
   if (value.summary !== undefined && typeof value.summary !== "string") return false;
+  if (value.ops !== undefined) {
+    if (!Array.isArray(value.ops)) return false;
+    if (!value.ops.every((op) => isRecord(op) && typeof op.op === "string")) return false;
+  }
   return true;
 }
 
