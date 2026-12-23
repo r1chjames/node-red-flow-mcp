@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -129,32 +130,24 @@ export class SnapshotStore {
     return join(this.repoPath, "flows.json");
   }
 
-  private acquireLock(): void {
+  private acquireLock(): string {
     const lockPath = join(this.repoPath, LOCK_FILE);
     const deadline = Date.now() + this.lockTimeoutMs;
+    const token = `${process.pid}:${randomBytes(8).toString("hex")}`;
     for (;;) {
       try {
         const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
         const fd = openSync(lockPath, flags, 0o600);
         try {
-          writeSync(fd, `${process.pid}\n`);
+          writeSync(fd, token);
         } finally {
           closeSync(fd);
         }
-        return;
+        return token;
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
       }
-      try {
-        const stats = lstatSync(lockPath);
-        if (Date.now() - stats.mtimeMs > this.staleLockMs) {
-          unlinkSync(lockPath);
-          continue;
-        }
-      } catch (statErr) {
-        if ((statErr as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw statErr;
-      }
+      if (this.breakStaleLock()) continue;
       if (Date.now() >= deadline) {
         throw invalidConfig(`snapshot store lock "${lockPath}" is held by another writer`, {
           repoPath: this.repoPath,
@@ -164,11 +157,84 @@ export class SnapshotStore {
     }
   }
 
-  private releaseLock(): void {
+  private breakStaleLock(): boolean {
+    const lockPath = join(this.repoPath, LOCK_FILE);
     try {
-      unlinkSync(join(this.repoPath, LOCK_FILE));
+      const stats = lstatSync(lockPath);
+      if (Date.now() - stats.mtimeMs <= this.staleLockMs) return false;
+      const content = readFileSync(lockPath, "utf8");
+      const recheck = lstatSync(lockPath);
+      if (Date.now() - recheck.mtimeMs <= this.staleLockMs) return false;
+      if (readFileSync(lockPath, "utf8") !== content) return false;
+      unlinkSync(lockPath);
+      return true;
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return true;
+      throw err;
+    }
+  }
+
+  private releaseLock(token: string): void {
+    const lockPath = join(this.repoPath, LOCK_FILE);
+    try {
+      if (readFileSync(lockPath, "utf8") !== token) return;
+      unlinkSync(lockPath);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return;
+      throw err;
+    }
+  }
+
+  private rollbackCommit(relFlows: string, relMetadata: string, id: string): void {
+    try {
+      git(this.repoPath, ["reset", "-q", "--", relFlows, relMetadata]);
+    } catch {
+      // No HEAD yet or a held index lock; best-effort unstage.
+    }
+    let hasHead = false;
+    try {
+      git(this.repoPath, ["rev-parse", "--verify", "HEAD"]);
+      hasHead = true;
+    } catch {
+      // No HEAD yet.
+    }
+    if (hasHead) {
+      try {
+        const headFlows = String(git(this.repoPath, ["show", "HEAD:flows.json"]));
+        const tmp = `${this.flowsPath()}.rollback-${process.pid}-${Date.now()}`;
+        try {
+          writeFileSync(tmp, headFlows, { mode: 0o600 });
+          renameSync(tmp, this.flowsPath());
+        } catch {
+          try {
+            unlinkSync(tmp);
+          } catch {
+            // best-effort cleanup
+          }
+        }
+      } catch {
+        try {
+          unlinkSync(this.flowsPath());
+        } catch {
+          // HEAD has no flows.json or it is already gone.
+        }
+      }
+    } else {
+      try {
+        git(this.repoPath, ["rm", "--cached", "-q", "--ignore-unmatch", "--", relFlows, relMetadata]);
+      } catch {
+        // Best-effort index cleanup (e.g. held index lock).
+      }
+      try {
+        unlinkSync(this.flowsPath());
+      } catch {
+        // Already absent.
+      }
+    }
+    try {
+      unlinkSync(this.metadataPath(id));
+    } catch {
+      // Already absent.
     }
   }
 
@@ -190,7 +256,7 @@ export class SnapshotStore {
 
   commitSnapshot(input: SnapshotCommitInput): SnapshotMetadata {
     const committedAt = new Date(this.now()).toISOString();
-    this.acquireLock();
+    const token = this.acquireLock();
     try {
       mkdirSync(join(this.repoPath, METADATA_DIR), { recursive: true });
       const id = this.nextSnapshotId(committedAt);
@@ -218,6 +284,20 @@ export class SnapshotStore {
         renameSync(flowsTmp, this.flowsPath());
         writeFileSync(metaTmp, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
         renameSync(metaTmp, this.metadataPath(id));
+        git(this.repoPath, ["add", "--", relFlows, relMetadata]);
+        git(this.repoPath, [
+          "-c",
+          "user.name=node-red-flow-mcp",
+          "-c",
+          "user.email=node-red-flow-mcp@localhost",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--no-verify",
+          "-m",
+          `snapshot: ${id}`,
+        ]);
+        return metadata;
       } catch (err) {
         for (const tmp of [flowsTmp, metaTmp]) {
           try {
@@ -226,24 +306,11 @@ export class SnapshotStore {
             // best-effort cleanup
           }
         }
+        this.rollbackCommit(relFlows, relMetadata, id);
         throw err;
       }
-      git(this.repoPath, ["add", "--", relFlows, relMetadata]);
-      git(this.repoPath, [
-        "-c",
-        "user.name=node-red-flow-mcp",
-        "-c",
-        "user.email=node-red-flow-mcp@localhost",
-        "-c",
-        "commit.gpgsign=false",
-        "commit",
-        "--no-verify",
-        "-m",
-        `snapshot: ${id}`,
-      ]);
-      return metadata;
     } finally {
-      this.releaseLock();
+      this.releaseLock(token);
     }
   }
 
@@ -301,23 +368,25 @@ export class SnapshotStore {
     if (!SNAPSHOT_ID_RE.test(id)) {
       throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
     }
-    let rawMeta: string;
+    let commitLog: string;
     try {
-      rawMeta = readFileSync(this.metadataPath(id), "utf8");
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
-        throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
-      }
-      throw err;
+      commitLog = String(
+        git(this.repoPath, ["log", "--format=%H", "--", `${METADATA_DIR}/${id}.json`]),
+      ).trim();
+    } catch {
+      throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
     }
-    const metadata = this.parseMetadata(id, rawMeta);
-    const commitLog = String(
-      git(this.repoPath, ["log", "--format=%H", "--", `${METADATA_DIR}/${id}.json`]),
-    ).trim();
     const commit = commitLog.split("\n")[0]?.trim();
     if (!commit) {
-      throw invalidConfig(`snapshot "${id}" has no committed metadata`, { snapshot_id: id });
+      throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
     }
+    let rawMeta: string;
+    try {
+      rawMeta = String(git(this.repoPath, ["show", `${commit}:${METADATA_DIR}/${id}.json`]));
+    } catch {
+      throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
+    }
+    const metadata = this.parseMetadata(id, rawMeta);
     const raw = String(git(this.repoPath, ["show", `${commit}:flows.json`]));
     let flows: unknown;
     try {

@@ -1,5 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -83,6 +92,67 @@ describe("SnapshotStore commit", () => {
     });
   });
 
+  it("rolls back files and index when the commit fails in an empty repo", () => {
+    const fixedNow = Date.parse("2025-03-01T00:00:00.000Z");
+    const store = new SnapshotStore({ repoPath: workRepo, now: () => fixedNow });
+    const id = `snap-${new Date(fixedNow).toISOString().replace(/[-:.]/g, "")}-0001`;
+    writeFileSync(join(workRepo, ".git", "index.lock"), "", { mode: 0o600 });
+
+    expect(() => store.commitSnapshot({ flows: FLOWS, metadata: metadata("rev-1") })).toThrow();
+
+    expect(existsSync(join(workRepo, ".snapshot.lock"))).toBe(false);
+    expect(store.listSnapshots()).toEqual([]);
+    expect(existsSync(join(workRepo, "metadata", `${id}.json`))).toBe(false);
+    expect(existsSync(join(workRepo, "flows.json"))).toBe(false);
+    let caught: unknown;
+    try {
+      store.readSnapshot(id);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(McpError);
+    expect((caught as McpError).code).toBe("ERR_SCHEMA_VALIDATION");
+
+    unlinkSync(join(workRepo, ".git", "index.lock"));
+    const nextFlows: NodeRedNode[] = [{ id: "next-tab", type: "tab", label: "Next" }];
+    const snap = store.commitSnapshot({ flows: nextFlows, metadata: metadata("rev-2") });
+    expect(store.listSnapshots().map((s) => s.id)).toEqual([snap.id]);
+    expect(store.readSnapshot(snap.id).flows).toEqual(nextFlows);
+  });
+
+  it("rolls back to HEAD flows and removes the orphan metadata when a later commit fails", () => {
+    let clock = Date.parse("2025-03-01T00:00:00.000Z");
+    const store = new SnapshotStore({ repoPath: workRepo, now: () => (clock += 1000) });
+    const first = store.commitSnapshot({ flows: FLOWS, metadata: metadata("rev-1") });
+    const headFlows = readFileSync(join(workRepo, "flows.json"), "utf8");
+    const failingAt = new Date(clock + 1000).toISOString();
+    const failingId = `snap-${failingAt.replace(/[-:.]/g, "")}-0001`;
+    writeFileSync(join(workRepo, ".git", "index.lock"), "", { mode: 0o600 });
+    const changedFlows: NodeRedNode[] = [{ id: "orphan", type: "tab", label: "Orphan" }];
+
+    expect(() => store.commitSnapshot({ flows: changedFlows, metadata: metadata("rev-2") })).toThrow();
+
+    expect(existsSync(join(workRepo, ".snapshot.lock"))).toBe(false);
+    expect(readFileSync(join(workRepo, "flows.json"), "utf8")).toBe(headFlows);
+    expect(store.listSnapshots().map((s) => s.id)).toEqual([first.id]);
+    let caught: unknown;
+    try {
+      store.readSnapshot(failingId);
+    } catch (err) {
+      caught = err;
+    }
+    expect(caught).toBeInstanceOf(McpError);
+    expect((caught as McpError).code).toBe("ERR_SCHEMA_VALIDATION");
+    const status = git(workRepo, ["status", "--porcelain"]).trim();
+    expect(status).toBe("");
+
+    unlinkSync(join(workRepo, ".git", "index.lock"));
+    const second = store.commitSnapshot({ flows: changedFlows, metadata: metadata("rev-3") });
+    expect(store.listSnapshots().map((s) => s.id)).toEqual([second.id, first.id]);
+    expect(store.readSnapshot(second.id).flows).toEqual(changedFlows);
+    expect(store.readSnapshot(first.id).flows).toEqual(FLOWS);
+  });
+
   it("does not require global git user config (inline -c identity)", () => {
     const store = new SnapshotStore({ repoPath: workRepo });
     const snap = store.commitSnapshot({ flows: FLOWS, metadata: metadata("rev-1") });
@@ -128,6 +198,23 @@ describe("SnapshotStore readSnapshot", () => {
     const readSecond = store.readSnapshot(second.id);
     expect(readSecond.raw).toBe(JSON.stringify(FLOWS, null, 2));
     expect(readSecond.flows).toEqual(FLOWS);
+  });
+
+  it("reads metadata and flows from the commit even if the working tree copy changed or vanished", () => {
+    const store = new SnapshotStore({ repoPath: workRepo });
+    const snap = store.commitSnapshot({ flows: FLOWS, metadata: metadata("rev-1") });
+    writeFileSync(join(workRepo, "metadata", `${snap.id}.json`), "not json");
+    writeFileSync(join(workRepo, "flows.json"), JSON.stringify([{ id: "tampered" }]));
+
+    const tampered = store.readSnapshot(snap.id);
+    expect(tampered.metadata).toEqual(snap);
+    expect(tampered.flows).toEqual(FLOWS);
+    expect(tampered.raw).toBe(JSON.stringify(FLOWS, null, 2));
+
+    unlinkSync(join(workRepo, "metadata", `${snap.id}.json`));
+    const missing = store.readSnapshot(snap.id);
+    expect(missing.metadata).toEqual(snap);
+    expect(missing.flows).toEqual(FLOWS);
   });
 
   it("throws ERR_SCHEMA_VALIDATION on unknown or malformed snapshot ids", () => {
@@ -176,6 +263,30 @@ describe("SnapshotStore concurrency and locking", () => {
     const store = new SnapshotStore({ repoPath: workRepo });
     const snap = store.commitSnapshot({ flows: FLOWS, metadata: metadata("rev-1") });
     expect(store.listSnapshots(1)[0]?.id).toBe(snap.id);
+    expect(existsSync(lock)).toBe(false);
+  });
+
+  it("releaseLock only unlinks a lock owned by its own token", () => {
+    const store = new SnapshotStore({ repoPath: workRepo });
+    const internals = store as unknown as {
+      acquireLock(): string;
+      releaseLock(token: string): void;
+    };
+    const lock = join(workRepo, ".snapshot.lock");
+    writeFileSync(lock, "someone-else", { mode: 0o600 });
+
+    internals.releaseLock("my-token");
+    expect(existsSync(lock)).toBe(true);
+    expect(readFileSync(lock, "utf8")).toBe("someone-else");
+
+    internals.releaseLock("someone-else");
+    expect(existsSync(lock)).toBe(false);
+
+    const token = internals.acquireLock();
+    expect(readFileSync(lock, "utf8")).toBe(token);
+    internals.releaseLock("not-my-token");
+    expect(existsSync(lock)).toBe(true);
+    internals.releaseLock(token);
     expect(existsSync(lock)).toBe(false);
   });
 });
