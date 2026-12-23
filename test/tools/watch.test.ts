@@ -266,7 +266,7 @@ describe("watch capture and restore", () => {
     });
   });
 
-  it("enables absent active flags, skips already-active nodes, and restores absent as disabled", async () => {
+  it("treats absent active as enabled and skips toggling absent/already-active nodes", async () => {
     const state = baseState();
     const { client } = await connectWatch(baseOptions(state));
 
@@ -275,21 +275,18 @@ describe("watch capture and restore", () => {
       seconds: 1,
     });
     expect(result.isError).toBe(false);
-    expect(state.toggles).toEqual([
-      { id: "d_absent", enable: true },
-      { id: "d_absent", enable: false },
-    ]);
+    expect(state.toggles).toEqual([]);
     expect(result.json.restored).toEqual({
       nodes: [
-        { id: "d_absent", prior_active: false, restored_active: false, toggled: true },
+        { id: "d_absent", prior_active: true, restored_active: true, toggled: false },
         { id: "d_active", prior_active: true, restored_active: true, toggled: false },
       ],
-      toggled_count: 1,
+      toggled_count: 0,
     });
   });
 
-  it("restores nodes already enabled before an enable failure and surfaces the error", async () => {
-    const state = baseState({ failOnEnable: "d_absent" });
+  it("restores every attempted node, including the failing enable, after an ambiguous enable failure", async () => {
+    const state = baseState({ failOnEnable: "d_other" });
     const waitCalls: number[] = [];
     const { client } = await connectWatch(
       baseOptions(state, {
@@ -300,16 +297,17 @@ describe("watch capture and restore", () => {
     );
 
     const result = await callTool(client, "watch", {
-      node_ids: ["d_disabled", "d_absent"],
+      node_ids: ["d_disabled", "d_other"],
       seconds: 5,
     });
     expect(result.isError).toBe(true);
-    expect(String(result.json.message)).toContain("enable failed for d_absent");
+    expect(String(result.json.message)).toContain("enable failed for d_other");
     expect(waitCalls).toEqual([]);
     expect(state.toggles).toEqual([
       { id: "d_disabled", enable: true },
-      { id: "d_absent", enable: true },
+      { id: "d_other", enable: true },
       { id: "d_disabled", enable: false },
+      { id: "d_other", enable: false },
     ]);
   });
 

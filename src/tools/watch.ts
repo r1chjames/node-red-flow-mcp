@@ -181,7 +181,8 @@ export function registerWatchTools(
               { node_id: id, type: node.type },
             );
           }
-          return { id, priorActive: node.active === true };
+          // Node-RED debug nodes default to enabled when `active` is absent/null; only explicit false is disabled.
+          return { id, priorActive: node.active !== false };
         });
 
         const comms = getComms();
@@ -194,8 +195,9 @@ export function registerWatchTools(
         try {
           for (const target of targets) {
             if (target.priorActive) continue;
-            await client.debugToggle(target.id, true);
+            // Record before the call so an apply-then-reject failure is still restored.
             toggled.push(target.id);
+            await client.debugToggle(target.id, true);
           }
           await wait(args.seconds * 1000);
           const watched = new Set(ids);
