@@ -148,17 +148,28 @@ export class CommsRingBuffer {
     this.totalBytes -= removed.bytes;
   }
 
+  private cloneEvent({ category, topic, timestamp, data, bytes }: StoredEvent): CommsEvent {
+    return { category, topic, timestamp, data: cloneData(data), bytes };
+  }
+
   snapshot(category?: CommsCategory): CommsEvent[] {
     return this.events
       .filter((e) => category === undefined || e.category === category)
       .sort((a, b) => a.seq - b.seq)
-      .map(({ category: c, topic, timestamp, data, bytes }) => ({
-        category: c,
-        topic,
-        timestamp,
-        data: cloneData(data),
-        bytes,
-      }));
+      .map((e) => this.cloneEvent(e));
+  }
+
+  /** Monotonic cursor for snapshotSince: events pushed afterwards carry a higher seq. */
+  nextSeq(): number {
+    return this.seq;
+  }
+
+  /** Events with internal seq greater than the cursor, in push order, deep-cloned like snapshot(). */
+  snapshotSince(seq: number): CommsEvent[] {
+    return this.events
+      .filter((e) => e.seq > seq)
+      .sort((a, b) => a.seq - b.seq)
+      .map((e) => this.cloneEvent(e));
   }
 
   stats(): CommsBufferStats {
@@ -184,7 +195,7 @@ export class CommsRingBuffer {
   clear(): void {
     this.events.length = 0;
     this.totalBytes = 0;
-    this.seq = 0;
+    // Keep seq monotonic so cursors captured before clear() still see post-clear events.
     for (const category of COMMS_CATEGORIES) this.dropped[category] = 0;
   }
 }

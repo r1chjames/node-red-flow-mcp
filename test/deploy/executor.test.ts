@@ -91,6 +91,7 @@ interface MockState {
   runtimeCalls: number;
   postArgs?: PostFlowsRequest;
   snapshotsAtPost?: number;
+  onPostSuccess?: () => void;
 }
 
 function makeMockClient(state: MockState, store: SnapshotStore | undefined): DeployExecutorClient {
@@ -104,6 +105,7 @@ function makeMockClient(state: MockState, store: SnapshotStore | undefined): Dep
       state.snapshotsAtPost = store?.listSnapshots(100).length;
       if (state.postError !== undefined) throw state.postError;
       state.live = { rev: NEXT_REV, flows: input.flows };
+      state.onPostSuccess?.();
       return { rev: NEXT_REV };
     },
     async getRuntimeState(): Promise<RuntimeStateResponse> {
@@ -224,6 +226,43 @@ describe("NodeRedDeployExecutor", () => {
       chit_request_id: "req-9",
     });
     expect(read.metadata.rev_after).toBeUndefined();
+  });
+
+  it("strips credential values from the committed pre-deploy snapshot", async () => {
+    const cfgNode: NodeRedNode = {
+      id: "cfg1",
+      type: "mqtt-broker",
+      name: "Broker",
+      credentials: { password: "top-secret" },
+    };
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: [...baseFlows(), cfgNode] },
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const comms = new FakeComms();
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      comms,
+      healthWatchMs: 0,
+    });
+
+    const result = await executor.execute({
+      deploy: makeDeploy(),
+      draft: makeDraft([...changedFlows(), cfgNode]),
+    });
+    expect(comms.startCalls).toBe(0);
+    expect(result.health_watch).toEqual({ skipped: true, reason: "health watch disabled" });
+    const snapshots = store.listSnapshots();
+    expect(snapshots).toHaveLength(1);
+    const read = store.readSnapshot(snapshots[0]?.id ?? "");
+    expect(read.raw).not.toContain("top-secret");
+    expect(read.raw).not.toContain("credentials");
+    expect(JSON.stringify(read.flows)).not.toContain("top-secret");
+    const committedCfg = read.flows.find((node) => node.id === "cfg1");
+    expect(committedCfg).toMatchObject({ type: "mqtt-broker", name: "Broker" });
+    expect(committedCfg).not.toHaveProperty("credentials");
   });
 
   it("rejects ERR_STALE_REV before any snapshot or POST when live rev differs", async () => {
@@ -369,6 +408,78 @@ describe("NodeRedDeployExecutor", () => {
     expect(payloads).toHaveLength(2);
     expect(payloads.map((event) => event.topic).sort()).toEqual(["debug/n2", "status/n3"]);
     expect(slept).toBe(1);
+  });
+
+  it("trips at ring-buffer capacity by using a sequence cursor instead of buffer length", async () => {
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const comms = new FakeComms();
+    for (let i = 0; i < 500; i++) {
+      comms.buffer.push("debug", "debug/n2", { id: "n2", level: 50, msg: `old error ${i}` }, i);
+    }
+    expect(comms.buffer.stats().categories.debug.entries).toBe(500);
+    let now = 0;
+    let pushed = false;
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      comms,
+      healthWatchMs: 100,
+      healthPollIntervalMs: 10,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+        if (!pushed) {
+          pushed = true;
+          comms.buffer.push("debug", "debug/n2", { id: "n2", level: 40, msg: "new error" }, now);
+        }
+      },
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    const payloads = error.details?.errors as Array<{ data: { msg: string } }>;
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.data.msg).toBe("new error");
+    expect(comms.buffer.stats().categories.debug.entries).toBe(500);
+  });
+
+  it("trips on an error emitted during postFlows before the watch loop starts", async () => {
+    const comms = new FakeComms();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      postCalls: 0,
+      runtimeCalls: 0,
+      onPostSuccess: () => {
+        comms.buffer.push("debug", "debug/n2", { id: "n2", level: 40, msg: "during post" }, 1);
+      },
+    };
+    let now = 0;
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      comms,
+      healthWatchMs: 100,
+      healthPollIntervalMs: 10,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    const payloads = error.details?.errors as Array<{ data: { msg: string } }>;
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]?.data.msg).toBe("during post");
+    expect(now).toBe(0);
   });
 
   it("ignores errors on untouched nodes and non-error debug/status events on touched nodes", async () => {

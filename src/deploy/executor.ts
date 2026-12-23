@@ -1,6 +1,6 @@
 import type { CommsEvent } from "../comms/buffer.js";
 import type { CommsState } from "../comms/client.js";
-import { computeDraftDiff } from "../diff/diff.js";
+import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
 import { McpError } from "../errors.js";
 import type {
   FlowsResponse,
@@ -93,6 +93,8 @@ function matchingEvents(events: CommsEvent[], touched: Set<string>): CommsEvent[
   return hits;
 }
 
+type PreparedWatch = { comms: CommsClientLike; cursor: number } | { skipped: true; reason: string };
+
 export class NodeRedDeployExecutor implements Executor {
   private readonly client: DeployExecutorClient;
   private readonly snapshotStoreSource: SnapshotStore | (() => SnapshotStore);
@@ -136,7 +138,7 @@ export class NodeRedDeployExecutor implements Executor {
     const store =
       typeof this.snapshotStoreSource === "function" ? this.snapshotStoreSource() : this.snapshotStoreSource;
     const snapshot = store.commitSnapshot({
-      flows: live.flows,
+      flows: stripCredentialValues(live.flows),
       metadata: {
         caller: deploy.owner,
         tier: "deploy",
@@ -148,6 +150,12 @@ export class NodeRedDeployExecutor implements Executor {
       },
     });
     const snapshotId = snapshot.id;
+
+    // Capture the comms cursor before POST so events emitted during the deploy still trip.
+    const watch: PreparedWatch =
+      this.healthWatchMs <= 0
+        ? { skipped: true, reason: "health watch disabled" }
+        : await this.prepareWatch();
 
     let post: PostFlowsResult;
     try {
@@ -184,24 +192,22 @@ export class NodeRedDeployExecutor implements Executor {
       );
     }
 
-    const healthWatch = await this.watchHealth({
-      deployId: deploy.deploy_id,
-      touched,
-      snapshotId,
-      revBefore: live.rev,
-      revAfter,
-    });
+    const healthWatch =
+      "skipped" in watch
+        ? { skipped: true, reason: watch.reason }
+        : await this.watchHealth({
+            deployId: deploy.deploy_id,
+            touched,
+            snapshotId,
+            revBefore: live.rev,
+            revAfter,
+            comms: watch.comms,
+            cursor: watch.cursor,
+          });
     return { snapshot_id: snapshotId, rev_after: revAfter, health_watch: healthWatch };
   }
 
-  private async watchHealth(args: {
-    deployId: string;
-    touched: Set<string>;
-    snapshotId: string;
-    revBefore: string;
-    revAfter: string;
-  }): Promise<DeployHealthWatch> {
-    if (this.healthWatchMs <= 0) return { skipped: true, reason: "health watch disabled" };
+  private async prepareWatch(): Promise<PreparedWatch> {
     if (this.commsSource === undefined) return { skipped: true, reason: "comms client not configured" };
 
     let comms: CommsClientLike;
@@ -224,13 +230,23 @@ export class NodeRedDeployExecutor implements Executor {
       return { skipped: true, reason: `comms connect failed: ${errorMessage(error)}` };
     }
 
-    // Baseline is the buffer length once connected; events before it are not ours to judge.
-    const baseline = comms.buffer.snapshot().length;
+    return { comms, cursor: comms.buffer.nextSeq() };
+  }
+
+  private async watchHealth(args: {
+    deployId: string;
+    touched: Set<string>;
+    snapshotId: string;
+    revBefore: string;
+    revAfter: string;
+    comms: CommsClientLike;
+    cursor: number;
+  }): Promise<DeployHealthWatch> {
     const startedAt = this.now();
     const deadline = startedAt + this.healthWatchMs;
 
     for (;;) {
-      const hits = matchingEvents(comms.buffer.snapshot().slice(baseline), args.touched);
+      const hits = matchingEvents(args.comms.buffer.snapshotSince(args.cursor), args.touched);
       if (hits.length >= 1) {
         throw new McpError(
           "ERR_POST_DEPLOY_ERRORS",
