@@ -58,6 +58,19 @@ export interface DeployPreview {
   }>;
 }
 
+export interface DeployHealthWatch {
+  skipped?: boolean;
+  reason?: string;
+  watched_ms?: number;
+  errors?: unknown[];
+}
+
+export interface ExecutorResult {
+  snapshot_id?: string;
+  rev_after?: string;
+  health_watch?: DeployHealthWatch;
+}
+
 export interface DeployState {
   deploy_id: string;
   status: DeployStatus;
@@ -74,6 +87,9 @@ export interface DeployState {
   created_at: string;
   updated_at: string;
   executed_at?: string;
+  snapshot_id?: string;
+  rev_after?: string;
+  health_watch?: DeployHealthWatch;
   error?: string;
   reason?: string;
 }
@@ -152,22 +168,15 @@ export interface ExecutorContext {
   draft: Draft;
 }
 
-/** Stubbed execution seam; snapshot→POST→/comms watch lands in #24. */
+/** Execution seam: snapshot→POST→/comms watch lives in src/deploy/executor.ts (#24). */
 export interface Executor {
-  execute(context: ExecutorContext): Promise<void>;
+  execute(context: ExecutorContext): Promise<ExecutorResult | void>;
 }
 
-/** Placeholder executor for unit tests: performs no Node-RED write until #24 wires the real one. */
+/** Placeholder executor for unit tests that only exercise the approval state machine. */
 export class NoopExecutor implements Executor {
   async execute(context: ExecutorContext): Promise<void> {
     void context;
-  }
-}
-
-/** Default executor for tool registration until #24 lands a real snapshot/deploy/comms implementation. */
-export class UnconfiguredExecutor implements Executor {
-  async execute(): Promise<void> {
-    throw new Error("node-red-flow-mcp: deploy executor not configured until #24");
   }
 }
 
@@ -194,6 +203,16 @@ function isValidDateString(value: unknown): value is string {
 
 function isOptionalString(value: unknown): boolean {
   return value === undefined || typeof value === "string";
+}
+
+function isOptionalHealthWatch(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isRecord(value)) return false;
+  if (value.skipped !== undefined && typeof value.skipped !== "boolean") return false;
+  if (value.reason !== undefined && typeof value.reason !== "string") return false;
+  if (value.watched_ms !== undefined && typeof value.watched_ms !== "number") return false;
+  if (value.errors !== undefined && !Array.isArray(value.errors)) return false;
+  return true;
 }
 
 function isValidPreview(value: unknown): value is DeployPreview {
@@ -244,6 +263,8 @@ function isValidDeploy(value: unknown, expectedId: string): value is DeployState
   if (!isOptionalString(value.note) || !isOptionalString(value.chit_request_id)) return false;
   if (!isOptionalString(value.executed_at) || !isOptionalString(value.error)) return false;
   if (!isOptionalString(value.reason)) return false;
+  if (!isOptionalString(value.snapshot_id) || !isOptionalString(value.rev_after)) return false;
+  if (!isOptionalHealthWatch(value.health_watch)) return false;
   return true;
 }
 
@@ -428,6 +449,9 @@ export interface AwaitDeployResult {
   chit_request_id?: string;
   protected_flow?: boolean;
   executed_at?: string;
+  snapshot_id?: string;
+  rev_after?: string;
+  health_watch?: DeployHealthWatch;
   error?: string;
   reason?: string;
 }
@@ -483,6 +507,9 @@ function settledResult(record: DeployState): AwaitDeployResult | undefined {
     ...(record.chit_request_id !== undefined ? { chit_request_id: record.chit_request_id } : {}),
     protected_flow: record.protected_flow,
     ...(record.executed_at !== undefined ? { executed_at: record.executed_at } : {}),
+    ...(record.snapshot_id !== undefined ? { snapshot_id: record.snapshot_id } : {}),
+    ...(record.rev_after !== undefined ? { rev_after: record.rev_after } : {}),
+    ...(record.health_watch !== undefined ? { health_watch: record.health_watch } : {}),
     ...(record.error !== undefined ? { error: record.error } : {}),
   };
 }
@@ -631,6 +658,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
         const current = deps.stateStore.get(input.deploy_id);
         if (!current || current.status !== "pending") return current ?? record;
         let next: DeployState;
+        let propagate: McpError | undefined;
         try {
           const draft = deps.draftStore.get(current.draft_id, current.owner);
           const live = await deps.client.getFlows();
@@ -666,18 +694,31 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
               { deploy_id: current.deploy_id, draft_id: draft.draft_id },
             );
           }
-          await deps.executor.execute({ deploy: current, draft });
+          const executed = await deps.executor.execute({ deploy: current, draft });
           const at = new Date(now()).toISOString();
-          next = { ...current, status: "executed", updated_at: at, executed_at: at };
+          next = {
+            ...current,
+            status: "executed",
+            updated_at: at,
+            executed_at: at,
+            ...(executed?.snapshot_id !== undefined ? { snapshot_id: executed.snapshot_id } : {}),
+            ...(executed?.rev_after !== undefined ? { rev_after: executed.rev_after } : {}),
+            ...(executed?.health_watch !== undefined ? { health_watch: executed.health_watch } : {}),
+          };
         } catch (error) {
+          const details = error instanceof McpError ? error.details : undefined;
           next = {
             ...current,
             status: "failed",
             updated_at: new Date(now()).toISOString(),
             error: failureMessage(error),
+            ...(typeof details?.snapshot_id === "string" ? { snapshot_id: details.snapshot_id } : {}),
+            ...(typeof details?.rev_after === "string" ? { rev_after: details.rev_after } : {}),
           };
+          if (error instanceof McpError && error.code === "ERR_POST_DEPLOY_ERRORS") propagate = error;
         }
         deps.stateStore.save(next);
+        if (propagate !== undefined) throw propagate;
         return next;
       });
       return settledResult(executed) ?? pendingResult(executed);

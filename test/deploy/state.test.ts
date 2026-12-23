@@ -16,6 +16,7 @@ import {
   type DeployDeps,
   type Executor,
   type ExecutorContext,
+  type ExecutorResult,
 } from "../../src/deploy/state.js";
 import { McpError } from "../../src/errors.js";
 import type { NodeRedNode } from "../../src/nodered/types.js";
@@ -40,6 +41,18 @@ class StubExecutor implements Executor {
 
   async execute(context: ExecutorContext): Promise<void> {
     this.calls.push(context);
+  }
+}
+
+class ResultExecutor implements Executor {
+  result?: ExecutorResult;
+  error?: unknown;
+  calls = 0;
+
+  async execute(): Promise<ExecutorResult | void> {
+    this.calls += 1;
+    if (this.error !== undefined) throw this.error;
+    return this.result;
   }
 }
 
@@ -307,6 +320,69 @@ describe("draftDeploy / awaitDeploy", () => {
       "ERR_SCHEMA_VALIDATION",
     );
     expect(executor.calls).toHaveLength(0);
+  });
+});
+
+describe("executor results and post-deploy errors", () => {
+  it("stores snapshot_id, rev_after and health_watch on the executed record and result", async () => {
+    const draftId = beginDraft();
+    const resultExecutor = new ResultExecutor();
+    resultExecutor.result = {
+      snapshot_id: "snap-1",
+      rev_after: "rev-2",
+      health_watch: { skipped: false, watched_ms: 30 },
+    };
+    const deps = makeDeps({ executor: resultExecutor });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "executed" }, deps);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited).toMatchObject({
+      status: "executed",
+      snapshot_id: "snap-1",
+      rev_after: "rev-2",
+      health_watch: { skipped: false, watched_ms: 30 },
+    });
+    const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
+    expect(persisted).toMatchObject({
+      status: "executed",
+      snapshot_id: "snap-1",
+      rev_after: "rev-2",
+      health_watch: { skipped: false, watched_ms: 30 },
+    });
+    const reloaded = new DeployStateStore({ dir: join(tmp, "deploys") });
+    expect(reloaded.get(deploy.deploy_id)?.snapshot_id).toBe("snap-1");
+  });
+
+  it("propagates ERR_POST_DEPLOY_ERRORS while persisting failed status, snapshot_id and rev_after", async () => {
+    const draftId = beginDraft();
+    const resultExecutor = new ResultExecutor();
+    resultExecutor.error = new McpError("ERR_POST_DEPLOY_ERRORS", "post-deploy errors", {
+      snapshot_id: "snap-9",
+      rev_after: "rev-2",
+      errors: [{ msg: "boom" }],
+      rollback: { tool: "rollback", args: { snapshot_id: "snap-9" } },
+    });
+    const deps = makeDeps({ executor: resultExecutor });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "fails" }, deps);
+    const error = await expectMcpRejection(
+      awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 }, deps),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    expect(error.details).toMatchObject({
+      snapshot_id: "snap-9",
+      rev_after: "rev-2",
+      rollback: { tool: "rollback", args: { snapshot_id: "snap-9" } },
+    });
+    expect(resultExecutor.calls).toBe(1);
+    const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
+    expect(persisted).toMatchObject({ status: "failed", snapshot_id: "snap-9", rev_after: "rev-2" });
+    expect(persisted.error).toMatch(/ERR_POST_DEPLOY_ERRORS/);
+
+    const again = await awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 }, deps);
+    expect(again).toMatchObject({ status: "failed", snapshot_id: "snap-9" });
+    expect(resultExecutor.calls).toBe(1);
   });
 });
 

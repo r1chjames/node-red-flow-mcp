@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -8,12 +9,18 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AuditLog } from "../../src/audit.js";
 import type { ClientIdentity } from "../../src/auth.js";
 import { ChitGatewayClient, type FetchLike } from "../../src/chit/client.js";
+import { CommsRingBuffer } from "../../src/comms/buffer.js";
+import type { CommsState } from "../../src/comms/client.js";
+import type { DeployExecutorClient } from "../../src/deploy/executor.js";
 import { ChitApprovalBackend, DeployStateStore, type Executor } from "../../src/deploy/state.js";
 import type { FlowSource } from "../../src/draft/session.js";
 import { DraftStore } from "../../src/draft/store.js";
-import type { NodeRedNode } from "../../src/nodered/types.js";
+import { McpError } from "../../src/errors.js";
+import type { NodeRedNode, PostFlowsRequest } from "../../src/nodered/types.js";
 import { createMcpServer, type ServerContext, type ToolRegistrar } from "../../src/server.js";
+import { SnapshotStore } from "../../src/snapshots/store.js";
 import { ToolRegistry } from "../../src/tiers.js";
+import type { CommsClientLike } from "../../src/tools/comms.js";
 import { registerDeployTools, type DeployToolsOptions } from "../../src/tools/deploy.js";
 
 const OWNER = "deployer";
@@ -39,6 +46,53 @@ class StubExecutor implements Executor {
   async execute(): Promise<void> {
     this.count += 1;
   }
+}
+
+class PostDeployErrorExecutor implements Executor {
+  async execute(): Promise<void> {
+    throw new McpError("ERR_POST_DEPLOY_ERRORS", "post-deploy errors on touched node", {
+      deploy_id: "deploy-1",
+      snapshot_id: "snap-1",
+      rev_after: "rev-2",
+      errors: [{ topic: "debug/n2", data: { level: 40 } }],
+      rollback: { tool: "rollback", args: { snapshot_id: "snap-1" } },
+    });
+  }
+}
+
+function fakeComms(): CommsClientLike {
+  const state: CommsState = "connected";
+  return {
+    buffer: new CommsRingBuffer(),
+    state,
+    start() {},
+    stop() {},
+    async waitForConnected() {
+      return true;
+    },
+  };
+}
+
+function initSnapshotRepo(dir: string): void {
+  mkdirSync(dir);
+  execFileSync("git", ["init", "-q"], { cwd: dir });
+  execFileSync(
+    "git",
+    [
+      "-c",
+      "user.name=test",
+      "-c",
+      "user.email=test@localhost",
+      "-c",
+      "commit.gpgsign=false",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "init",
+    ],
+    { cwd: dir },
+  );
 }
 
 interface ToolResponse {
@@ -253,15 +307,39 @@ describe("deploy tool registration", () => {
     expect(executor.count).toBe(1);
   });
 
-  it("default executor is unconfigured and await_deploy records failed instead of executed", async () => {
+  it("default executor snapshots, applies the draft and executes through await_deploy", async () => {
     const draftId = beginDraft();
-    const options = baseOptions();
+    const repoPath = join(tmp, "snapshots");
+    initSnapshotRepo(repoPath);
+    const snapshotStore = new SnapshotStore({ repoPath });
+    const live = { rev: BASE_REV, flows: baseFlows(), postCalls: 0 };
+    const deployClient: DeployExecutorClient = {
+      async getFlows() {
+        return { rev: live.rev, flows: live.flows };
+      },
+      async postFlows(input: PostFlowsRequest) {
+        live.postCalls += 1;
+        live.rev = "rev-2";
+        live.flows = input.flows;
+        return { rev: "rev-2" };
+      },
+      async getRuntimeState() {
+        return { state: "start" as const };
+      },
+    };
+    const options = baseOptions({
+      deployClient,
+      snapshotStore,
+      comms: fakeComms(),
+      healthWatchMs: 20,
+      healthPollIntervalMs: 10,
+    });
     delete options.executor;
     const { client } = await connect(DEPLOY_IDENTITY, options);
 
     const deploy = await callTool(client, "draft_deploy", {
       draft_id: draftId,
-      note: "default executor",
+      note: "via default executor",
     });
     expect(deploy.isError).toBe(false);
     expect(deploy.json.status).toBe("pending");
@@ -271,9 +349,41 @@ describe("deploy tool registration", () => {
       timeout_s: 25,
     });
     expect(awaited.isError).toBe(false);
-    expect(awaited.json.status).toBe("failed");
-    expect(String(awaited.json.error)).toMatch(/deploy executor not configured until #24/);
-    expect(awaited.json.status).not.toBe("executed");
+    expect(awaited.json.status).toBe("executed");
+    expect(awaited.json.rev_after).toBe("rev-2");
+    expect(typeof awaited.json.snapshot_id).toBe("string");
+    expect(awaited.json.health_watch).toEqual({ skipped: false, watched_ms: 20 });
+    expect(live.postCalls).toBe(1);
+    const snapshots = snapshotStore.listSnapshots();
+    expect(snapshots).toHaveLength(1);
+    expect(snapshots[0]?.note).toBe("via default executor");
+  });
+
+  it("await_deploy surfaces ERR_POST_DEPLOY_ERRORS with rollback details while persisting snapshot_id", async () => {
+    const draftId = beginDraft();
+    const { client } = await connect(
+      DEPLOY_IDENTITY,
+      baseOptions({ executor: new PostDeployErrorExecutor() }),
+    );
+
+    const deploy = await callTool(client, "draft_deploy", {
+      draft_id: draftId,
+      note: "post deploy error",
+    });
+    expect(deploy.isError).toBe(false);
+
+    const deployId = String(deploy.json.deploy_id);
+    const awaited = await callTool(client, "await_deploy", { deploy_id: deployId, timeout_s: 25 });
+    expect(awaited.isError).toBe(true);
+    expect(awaited.json.code).toBe("ERR_POST_DEPLOY_ERRORS");
+    expect(awaited.json.details).toMatchObject({
+      snapshot_id: "snap-1",
+      rollback: { tool: "rollback", args: { snapshot_id: "snap-1" } },
+    });
+    const persisted = stateStore.get(deployId);
+    expect(persisted?.status).toBe("failed");
+    expect(persisted?.snapshot_id).toBe("snap-1");
+    expect(persisted?.rev_after).toBe("rev-2");
   });
 
   it("rejects malformed arguments with ERR_SCHEMA_VALIDATION", async () => {
