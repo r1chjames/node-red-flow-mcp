@@ -145,8 +145,11 @@ container (`test-integration/chit-cycle.test.ts`, `integration.yml`).
 ## Step 5 — Rollback (`deploy` tier)
 
 1. `rollback(snapshot_id=<PRE_DEPLOY_SNAPSHOT_ID>)` (or `rollback()` to take the latest
-   deploy snapshot). With Chit enabled this creates and polls a Chit request; approve it
-   from the phone as in Step 3.
+   deploy snapshot). With Chit enabled, `rollback` creates the Chit request and polls it
+   inside the same blocking call (default 25s, `DEFAULT_APPROVAL_TIMEOUT_MS` in
+   `src/deploy/rollback.ts`); have the phone approver ready and approve promptly. If the
+   call returns `ERR_APPROVAL_DENIED` (denied, expired or timed out), no restore occurred;
+   record it and retry with the phone ready.
 2. Expect `restored_snapshot_id == <PRE_DEPLOY_SNAPSHOT_ID>`, a new safety
    `snapshot_id` (`<PRE_ROLLBACK_SNAPSHOT_ID>`), `rev_before == <DEPLOYED_REV>`,
    `rev_after == <BASE_REV>` (Node-RED's v2 `rev` is a content hash, so restoring
@@ -164,8 +167,10 @@ container (`test-integration/chit-cycle.test.ts`, `integration.yml`).
      recorded when enabled.
    - In the cluster (optional, for the git evidence):
      `kubectl -n smart-home exec deploy/node-red -c node-red-mcp -- git -C "$SNAPSHOT_REPO_PATH" log --format='%h %s' -n 3`
-     shows the pre-deploy and pre-rollback snapshot commits with caller/note/rev (and
-     `chit_request_id` when Chit was used).
+     lists the snapshot commits as `snapshot: <id>`; read the recorded caller/note/rev
+     (and `chit_request_id` when Chit was used) from
+     `git -C "$SNAPSHOT_REPO_PATH" show <PRE_DEPLOY_SNAPSHOT_COMMIT>:metadata/<PRE_DEPLOY_SNAPSHOT_ID>.json`
+     (and the same for the pre-rollback safety snapshot).
 4. Confirm `get_runtime_state` rev equals `<BASE_REV>` (`<ROLLBACK_REV>`) and the browser editor still
    loads with the existing human login.
 

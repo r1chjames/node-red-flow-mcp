@@ -26,7 +26,7 @@ import { registerInjectTools } from "../src/tools/inject.js";
 const TOKEN = process.env.NODE_RED_TOKEN;
 const BASE_URL = (process.env.NODE_RED_URL ?? "http://127.0.0.1:1880").replace(/\/+$/, "");
 const dataDir = process.env.NODE_RED_DATA_DIR;
-const integration = TOKEN ? describe : describe.skip;
+const integration = TOKEN && dataDir ? describe : describe.skip;
 
 const CFG_ID = "cfg_chit_cycle_cred";
 const CREDENTIALS = { user: "fixture-user", password: "fixture-password" };
@@ -146,17 +146,17 @@ function normalizeFlows(flows: NodeRedNode[]): NodeRedNode[] {
     .sort((a, b) => a.id.localeCompare(b.id));
 }
 
-function readCredentialFile(): Record<string, Record<string, unknown>> | undefined {
-  if (!dataDir) return undefined;
+function readCredentialFile(): Record<string, Record<string, unknown>> {
+  if (!dataDir) throw new Error("NODE_RED_DATA_DIR is required");
   const path = join(dataDir, "flows_cred.json");
-  if (!existsSync(path)) return undefined;
+  if (!existsSync(path)) throw new Error(`credential file not found at ${path}`);
   const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
   return parsed as Record<string, Record<string, unknown>>;
 }
 
 integration("Chit-gated deploy/rollback against real Node-RED", () => {
   it("refuses denied and pending requests, then executes approved deploy and rollback preserving credentials", async () => {
-    if (!TOKEN) throw new Error("NODE_RED_TOKEN is not set");
+    if (!TOKEN || !dataDir) throw new Error("NODE_RED_TOKEN and NODE_RED_DATA_DIR are required");
     const work = mkdtempSync(join(tmpdir(), "chit-cycle-integration-"));
     const repoPath = join(work, "snapshots");
     initSnapshotRepo(repoPath);
@@ -230,18 +230,9 @@ integration("Chit-gated deploy/rollback against real Node-RED", () => {
       }
       return invoked.json;
     };
-    const expectCredentialPreserved = (flows: NodeRedNode[]): void => {
+    const expectCredentialPreserved = (): void => {
       const credentialFile = readCredentialFile();
-      if (credentialFile !== undefined) {
-        expect(credentialFile[CFG_ID], JSON.stringify(Object.keys(credentialFile))).toMatchObject(
-          CREDENTIALS,
-        );
-      } else {
-        const creds = flows.find((node) => node.id === CFG_ID)?.credentials as
-          | Record<string, unknown>
-          | undefined;
-        expect(Object.keys(creds ?? {})).toEqual(expect.arrayContaining(["user", "password"]));
-      }
+      expect(credentialFile[CFG_ID], JSON.stringify(Object.keys(credentialFile))).toMatchObject(CREDENTIALS);
     };
 
     let restoreFlows: NodeRedNode[] | undefined;
@@ -364,7 +355,7 @@ integration("Chit-gated deploy/rollback against real Node-RED", () => {
         rev_before: baseRev,
         chit_request_id: approvedRequestId,
       });
-      expectCredentialPreserved(deployed.flows);
+      expectCredentialPreserved();
 
       // Stale rev: posting with the pre-deploy rev maps Node-RED's 409 to ERR_STALE_REV, no mutation.
       const staleError = await client
@@ -400,7 +391,7 @@ integration("Chit-gated deploy/rollback against real Node-RED", () => {
       expect(after.flows.some((node) => node.id === addedNodeId)).toBe(false);
       expect(normalizeFlows(after.flows)).toEqual(baseline);
       expect(normalizeFlows(preDeploySnapshot.flows)).toEqual(normalizeFlows(after.flows));
-      expectCredentialPreserved(after.flows);
+      expectCredentialPreserved();
 
       const safety = snapshotStore.readSnapshot(safetySnapshotId);
       expect(safety.metadata).toMatchObject({
