@@ -1,0 +1,333 @@
+import { execFileSync } from "node:child_process";
+import {
+  closeSync,
+  constants,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { join } from "node:path";
+import { McpError } from "../errors.js";
+import type { NodeRedNode } from "../nodered/types.js";
+import type { Tier } from "../tiers.js";
+
+export interface SnapshotMetadata {
+  id: string;
+  committed_at: string;
+  caller: string;
+  tier: Tier;
+  note: string;
+  diff_summary: string;
+  chit_request_id?: string;
+  deployment_type: string;
+  rev_before: string;
+  rev_after?: string;
+}
+
+export type SnapshotCommitMetadata = Omit<SnapshotMetadata, "id" | "committed_at">;
+
+export interface SnapshotCommitInput {
+  flows: NodeRedNode[];
+  metadata: SnapshotCommitMetadata;
+}
+
+export interface SnapshotStoreOptions {
+  repoPath?: string;
+  staleLockMs?: number;
+  lockTimeoutMs?: number;
+  now?: () => number;
+}
+
+const SNAPSHOT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const LOCK_FILE = ".snapshot.lock";
+const METADATA_DIR = "metadata";
+const DEFAULT_STALE_LOCK_MS = 30_000;
+const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+
+const GIT_MAX_BUFFER = 50 * 1024 * 1024;
+
+function invalidConfig(message: string, details?: Record<string, unknown>): McpError {
+  return new McpError("ERR_SCHEMA_VALIDATION", message, details);
+}
+
+function sleepSync(ms: number): void {
+  const cell = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(cell, 0, 0, ms);
+}
+
+function git(repoPath: string, args: string[], encoding: "utf8" | "buffer" = "utf8"): string | Buffer {
+  return execFileSync("git", args, {
+    cwd: repoPath,
+    encoding: encoding === "buffer" ? undefined : "utf8",
+    maxBuffer: GIT_MAX_BUFFER,
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+  }) as string | Buffer;
+}
+
+function compactTimestamp(iso: string): string {
+  return iso.replace(/[-:.]/g, "");
+}
+
+export function snapshotRepoPathFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const configured = env.SNAPSHOT_REPO_PATH?.trim();
+  return configured || undefined;
+}
+
+export class SnapshotStore {
+  readonly repoPath: string;
+  private readonly staleLockMs: number;
+  private readonly lockTimeoutMs: number;
+  private readonly now: () => number;
+
+  constructor(options: SnapshotStoreOptions = {}) {
+    const repoPath = options.repoPath ?? snapshotRepoPathFromEnv();
+    if (!repoPath) {
+      throw invalidConfig(
+        "snapshot store not configured: SNAPSHOT_REPO_PATH is unset (point it at a local clone of node-red-flows)",
+      );
+    }
+    this.repoPath = repoPath;
+    this.staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
+    this.lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    this.now = options.now ?? Date.now;
+    this.validateRepo();
+  }
+
+  private validateRepo(): void {
+    let stats;
+    try {
+      stats = lstatSync(this.repoPath);
+    } catch {
+      throw invalidConfig(`snapshot repo "${this.repoPath}" does not exist`, { repoPath: this.repoPath });
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory()) {
+      throw invalidConfig(`snapshot repo "${this.repoPath}" is not a regular directory`, {
+        repoPath: this.repoPath,
+      });
+    }
+    try {
+      git(this.repoPath, ["rev-parse", "--git-dir"]);
+    } catch {
+      throw invalidConfig(`snapshot repo "${this.repoPath}" is not a git repository`, {
+        repoPath: this.repoPath,
+      });
+    }
+  }
+
+  private metadataPath(id: string): string {
+    return join(this.repoPath, METADATA_DIR, `${id}.json`);
+  }
+
+  private flowsPath(): string {
+    return join(this.repoPath, "flows.json");
+  }
+
+  private acquireLock(): void {
+    const lockPath = join(this.repoPath, LOCK_FILE);
+    const deadline = Date.now() + this.lockTimeoutMs;
+    for (;;) {
+      try {
+        const flags = constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | (constants.O_NOFOLLOW ?? 0);
+        const fd = openSync(lockPath, flags, 0o600);
+        try {
+          writeSync(fd, `${process.pid}\n`);
+        } finally {
+          closeSync(fd);
+        }
+        return;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      }
+      try {
+        const stats = lstatSync(lockPath);
+        if (Date.now() - stats.mtimeMs > this.staleLockMs) {
+          unlinkSync(lockPath);
+          continue;
+        }
+      } catch (statErr) {
+        if ((statErr as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw statErr;
+      }
+      if (Date.now() >= deadline) {
+        throw invalidConfig(`snapshot store lock "${lockPath}" is held by another writer`, {
+          repoPath: this.repoPath,
+        });
+      }
+      sleepSync(10);
+    }
+  }
+
+  private releaseLock(): void {
+    try {
+      unlinkSync(join(this.repoPath, LOCK_FILE));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== "ENOENT") throw err;
+    }
+  }
+
+  private nextSnapshotId(timestamp: string): string {
+    const compact = compactTimestamp(timestamp);
+    const prefix = `snap-${compact}-`;
+    let seq = 1;
+    for (;;) {
+      const candidate = `${prefix}${String(seq).padStart(4, "0")}`;
+      try {
+        lstatSync(this.metadataPath(candidate));
+        seq += 1;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "ENOENT") return candidate;
+        throw err;
+      }
+    }
+  }
+
+  commitSnapshot(input: SnapshotCommitInput): SnapshotMetadata {
+    const committedAt = new Date(this.now()).toISOString();
+    this.acquireLock();
+    try {
+      mkdirSync(join(this.repoPath, METADATA_DIR), { recursive: true });
+      const id = this.nextSnapshotId(committedAt);
+      const metadata: SnapshotMetadata = {
+        id,
+        committed_at: committedAt,
+        caller: input.metadata.caller,
+        tier: input.metadata.tier,
+        note: input.metadata.note,
+        diff_summary: input.metadata.diff_summary,
+        ...(input.metadata.chit_request_id !== undefined
+          ? { chit_request_id: input.metadata.chit_request_id }
+          : {}),
+        deployment_type: input.metadata.deployment_type,
+        rev_before: input.metadata.rev_before,
+        ...(input.metadata.rev_after !== undefined ? { rev_after: input.metadata.rev_after } : {}),
+      };
+      const relFlows = "flows.json";
+      const relMetadata = `${METADATA_DIR}/${id}.json`;
+      const tmpSuffix = `.tmp-${process.pid}-${Date.now()}`;
+      const flowsTmp = `${this.flowsPath()}${tmpSuffix}`;
+      const metaTmp = `${this.metadataPath(id)}${tmpSuffix}`;
+      try {
+        writeFileSync(flowsTmp, JSON.stringify(input.flows, null, 2), { mode: 0o600 });
+        renameSync(flowsTmp, this.flowsPath());
+        writeFileSync(metaTmp, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
+        renameSync(metaTmp, this.metadataPath(id));
+      } catch (err) {
+        for (const tmp of [flowsTmp, metaTmp]) {
+          try {
+            unlinkSync(tmp);
+          } catch {
+            // best-effort cleanup
+          }
+        }
+        throw err;
+      }
+      git(this.repoPath, ["add", "--", relFlows, relMetadata]);
+      git(this.repoPath, [
+        "-c",
+        "user.name=node-red-flow-mcp",
+        "-c",
+        "user.email=node-red-flow-mcp@localhost",
+        "-c",
+        "commit.gpgsign=false",
+        "commit",
+        "--no-verify",
+        "-m",
+        `snapshot: ${id}`,
+      ]);
+      return metadata;
+    } finally {
+      this.releaseLock();
+    }
+  }
+
+  private parseMetadata(id: string, raw: string): SnapshotMetadata {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      throw invalidConfig(`snapshot metadata "${id}" is not valid JSON`, { snapshot_id: id });
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw invalidConfig(`snapshot metadata "${id}" is malformed`, { snapshot_id: id });
+    }
+    const record = parsed as Record<string, unknown>;
+    if (
+      record.id !== id ||
+      typeof record.committed_at !== "string" ||
+      typeof record.caller !== "string" ||
+      typeof record.tier !== "string" ||
+      typeof record.note !== "string" ||
+      typeof record.diff_summary !== "string" ||
+      typeof record.deployment_type !== "string" ||
+      typeof record.rev_before !== "string"
+    ) {
+      throw invalidConfig(`snapshot metadata "${id}" is malformed`, { snapshot_id: id });
+    }
+    return parsed as SnapshotMetadata;
+  }
+
+  listSnapshots(limit = 20): SnapshotMetadata[] {
+    let names: string[];
+    try {
+      names = readdirSync(join(this.repoPath, METADATA_DIR));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw err;
+    }
+    const snapshots: SnapshotMetadata[] = [];
+    for (const name of names) {
+      if (!name.endsWith(".json")) continue;
+      const id = name.slice(0, -".json".length);
+      if (!SNAPSHOT_ID_RE.test(id)) continue;
+      const raw = readFileSync(this.metadataPath(id), "utf8");
+      snapshots.push(this.parseMetadata(id, raw));
+    }
+    snapshots.sort((a, b) => {
+      if (a.committed_at !== b.committed_at) return a.committed_at < b.committed_at ? 1 : -1;
+      return a.id < b.id ? 1 : a.id > b.id ? -1 : 0;
+    });
+    const capped = Math.max(0, Math.min(limit, snapshots.length));
+    return snapshots.slice(0, capped);
+  }
+
+  readSnapshot(id: string): { metadata: SnapshotMetadata; flows: NodeRedNode[]; raw: string } {
+    if (!SNAPSHOT_ID_RE.test(id)) {
+      throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
+    }
+    let rawMeta: string;
+    try {
+      rawMeta = readFileSync(this.metadataPath(id), "utf8");
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
+      }
+      throw err;
+    }
+    const metadata = this.parseMetadata(id, rawMeta);
+    const commitLog = String(
+      git(this.repoPath, ["log", "--format=%H", "--", `${METADATA_DIR}/${id}.json`]),
+    ).trim();
+    const commit = commitLog.split("\n")[0]?.trim();
+    if (!commit) {
+      throw invalidConfig(`snapshot "${id}" has no committed metadata`, { snapshot_id: id });
+    }
+    const raw = String(git(this.repoPath, ["show", `${commit}:flows.json`]));
+    let flows: unknown;
+    try {
+      flows = JSON.parse(raw);
+    } catch {
+      throw invalidConfig(`snapshot "${id}" flows.json is not valid JSON`, { snapshot_id: id });
+    }
+    if (!Array.isArray(flows)) {
+      throw invalidConfig(`snapshot "${id}" flows.json is not an array`, { snapshot_id: id });
+    }
+    return { metadata, flows: flows as NodeRedNode[], raw };
+  }
+}

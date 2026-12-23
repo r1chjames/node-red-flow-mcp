@@ -643,6 +643,7 @@ describe("error surfacing", () => {
         "draft_rebase",
         "draft_layout",
         "draft_validate",
+        "list_snapshots",
       ].sort(),
     );
 
