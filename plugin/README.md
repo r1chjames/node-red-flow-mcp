@@ -6,11 +6,18 @@ routes under `/mcp-probe/`. It never mutates messages or flow state.
 
 ## Install
 
-Copy this directory into the Node-RED user directory as a module:
+Install the npm package into the Node-RED user directory (once published):
 
 ```sh
-mkdir -p ~/.node-red/node_modules
-cp -R plugin ~/.node-red/node_modules/node-red-flow-mcp-probe
+cd ~/.node-red
+npm install node-red-flow-mcp-probe
+```
+
+For a local build, copy this directory into `node_modules` instead:
+
+```sh
+mkdir -p ~/.node-red/node_modules/node-red-flow-mcp-probe
+cp -R plugin/. ~/.node-red/node_modules/node-red-flow-mcp-probe/
 ```
 
 Restart Node-RED. The package manifest (`plugin/package.json`) registers the
