@@ -672,6 +672,7 @@ describe("error surfacing", () => {
         "list_node_types",
         "get_debug",
         "get_status",
+        "watch",
         "get_logs",
         "draft_begin",
         "draft_discard",
