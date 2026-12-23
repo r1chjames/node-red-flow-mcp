@@ -684,6 +684,8 @@ describe("error surfacing", () => {
         "list_snapshots",
         "draft_deploy",
         "await_deploy",
+        "rollback",
+        "trigger_inject",
       ].sort(),
     );
 
