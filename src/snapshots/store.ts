@@ -29,6 +29,7 @@ export interface SnapshotMetadata {
   deployment_type: string;
   rev_before: string;
   rev_after?: string;
+  snapshot_kind?: "deploy" | "rollback";
 }
 
 export type SnapshotCommitMetadata = Omit<SnapshotMetadata, "id" | "committed_at">;
@@ -273,6 +274,9 @@ export class SnapshotStore {
         deployment_type: input.metadata.deployment_type,
         rev_before: input.metadata.rev_before,
         ...(input.metadata.rev_after !== undefined ? { rev_after: input.metadata.rev_after } : {}),
+        ...(input.metadata.snapshot_kind !== undefined
+          ? { snapshot_kind: input.metadata.snapshot_kind }
+          : {}),
       };
       const relFlows = "flows.json";
       const relMetadata = `${METADATA_DIR}/${id}.json`;

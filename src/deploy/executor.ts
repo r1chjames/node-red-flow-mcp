@@ -1,5 +1,3 @@
-import type { CommsEvent } from "../comms/buffer.js";
-import type { CommsState } from "../comms/client.js";
 import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
 import { McpError } from "../errors.js";
 import type {
@@ -10,15 +8,18 @@ import type {
 } from "../nodered/types.js";
 import type { SnapshotStore } from "../snapshots/store.js";
 import type { CommsClientLike } from "../tools/comms.js";
+import {
+  errorMessage,
+  MAX_ERROR_PAYLOADS,
+  prepareCommsWatch,
+  watchCommsHealth,
+  type PreparedWatch,
+} from "./health.js";
 import type { DeployHealthWatch, Executor, ExecutorContext, ExecutorResult } from "./state.js";
 
 const DEFAULT_HEALTH_WATCH_MS = 30_000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
 const DEFAULT_HEALTH_CONNECT_TIMEOUT_MS = 1_000;
-const MAX_ERROR_PAYLOADS = 20;
-
-const ERROR_MSG_PATTERN = /error|exception|uncaught|failed/i;
-const STATUS_ERROR_PATTERN = /error|fail/i;
 
 /** The Node-RED operations the deploy executor needs; NodeRedClient satisfies this structurally. */
 export interface DeployExecutorClient {
@@ -37,63 +38,6 @@ export interface NodeRedDeployExecutorOptions {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function serializeMsg(msg: unknown): string {
-  if (typeof msg === "string") return msg;
-  if (msg === undefined) return "";
-  try {
-    return JSON.stringify(msg) ?? "";
-  } catch {
-    return String(msg);
-  }
-}
-
-function eventNodeId(event: CommsEvent): string | undefined {
-  if (event.category === "debug" && typeof event.data.id === "string" && event.data.id !== "") {
-    return event.data.id;
-  }
-  const prefix = `${event.category}/`;
-  if (event.topic.startsWith(prefix)) {
-    const suffix = event.topic.slice(prefix.length);
-    if (suffix !== "") return suffix;
-  }
-  return undefined;
-}
-
-function debugEventMatchesError(event: CommsEvent): boolean {
-  const { data } = event;
-  if (typeof data.level === "number" && data.level >= 40) return true;
-  if (typeof data.level === "string") {
-    const level = data.level.toLowerCase();
-    if (level === "error" || level === "fatal") return true;
-  }
-  return ERROR_MSG_PATTERN.test(serializeMsg(data.msg));
-}
-
-function statusEventMatchesError(event: CommsEvent): boolean {
-  return typeof event.data.text === "string" && STATUS_ERROR_PATTERN.test(event.data.text);
-}
-
-// shortcut: post-deploy health trip is threshold-1 keyword/level matching on touched-node
-// debug/status events, not a structured Node-RED error taxonomy; #31/M5 can refine.
-function matchingEvents(events: CommsEvent[], touched: Set<string>): CommsEvent[] {
-  const hits: CommsEvent[] = [];
-  for (const event of events) {
-    if (event.category !== "debug" && event.category !== "status") continue;
-    const nodeId = eventNodeId(event);
-    if (nodeId === undefined || !touched.has(nodeId)) continue;
-    const matches =
-      event.category === "debug" ? debugEventMatchesError(event) : statusEventMatchesError(event);
-    if (matches) hits.push(event);
-  }
-  return hits;
-}
-
-type PreparedWatch = { comms: CommsClientLike; cursor: number } | { skipped: true; reason: string };
 
 export class NodeRedDeployExecutor implements Executor {
   private readonly client: DeployExecutorClient;
@@ -155,7 +99,7 @@ export class NodeRedDeployExecutor implements Executor {
     const watch: PreparedWatch =
       this.healthWatchMs <= 0
         ? { skipped: true, reason: "health watch disabled" }
-        : await this.prepareWatch();
+        : await prepareCommsWatch(this.commsSource, this.healthConnectTimeoutMs);
 
     let post: PostFlowsResult;
     try {
@@ -207,32 +151,6 @@ export class NodeRedDeployExecutor implements Executor {
     return { snapshot_id: snapshotId, rev_after: revAfter, health_watch: healthWatch };
   }
 
-  private async prepareWatch(): Promise<PreparedWatch> {
-    if (this.commsSource === undefined) return { skipped: true, reason: "comms client not configured" };
-
-    let comms: CommsClientLike;
-    try {
-      comms = typeof this.commsSource === "function" ? this.commsSource() : this.commsSource;
-    } catch (error) {
-      return { skipped: true, reason: `comms unavailable: ${errorMessage(error)}` };
-    }
-
-    const stateNow = (): CommsState => comms.state;
-    try {
-      comms.start();
-      if (stateNow() !== "connected") {
-        const connected = await comms.waitForConnected(this.healthConnectTimeoutMs);
-        if (!connected || stateNow() !== "connected") {
-          return { skipped: true, reason: `comms not connected (state: ${stateNow()})` };
-        }
-      }
-    } catch (error) {
-      return { skipped: true, reason: `comms connect failed: ${errorMessage(error)}` };
-    }
-
-    return { comms, cursor: comms.buffer.nextSeq() };
-  }
-
   private async watchHealth(args: {
     deployId: string;
     touched: Set<string>;
@@ -242,13 +160,16 @@ export class NodeRedDeployExecutor implements Executor {
     comms: CommsClientLike;
     cursor: number;
   }): Promise<DeployHealthWatch> {
-    const startedAt = this.now();
-    const deadline = startedAt + this.healthWatchMs;
-
-    for (;;) {
-      const hits = matchingEvents(args.comms.buffer.snapshotSince(args.cursor), args.touched);
-      if (hits.length >= 1) {
-        throw new McpError(
+    return watchCommsHealth({
+      comms: args.comms,
+      cursor: args.cursor,
+      touched: args.touched,
+      windowMs: this.healthWatchMs,
+      pollIntervalMs: this.healthPollIntervalMs,
+      now: this.now,
+      sleep: this.sleep,
+      onError: (hits) =>
+        new McpError(
           "ERR_POST_DEPLOY_ERRORS",
           `deploy ${args.deployId} applied but post-deploy health watch saw ${hits.length} error event(s) on touched nodes`,
           {
@@ -259,14 +180,7 @@ export class NodeRedDeployExecutor implements Executor {
             errors: hits.slice(0, MAX_ERROR_PAYLOADS),
             rollback: { tool: "rollback", args: { snapshot_id: args.snapshotId } },
           },
-        );
-      }
-      const current = this.now();
-      if (current >= deadline) break;
-      const waitMs = Math.max(1, Math.min(this.healthPollIntervalMs, deadline - current));
-      await this.sleep(waitMs);
-    }
-
-    return { skipped: false, watched_ms: Math.max(0, this.now() - startedAt) };
+        ),
+    });
   }
 }
