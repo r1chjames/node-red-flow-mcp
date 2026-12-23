@@ -222,7 +222,9 @@ integration("rollback against real Node-RED", () => {
 
       const credentialFile = readCredentialFile();
       if (credentialFile !== undefined) {
-        expect(credentialFile[CFG_ID]).toMatchObject(CREDENTIALS);
+        expect(credentialFile[CFG_ID], JSON.stringify(Object.keys(credentialFile))).toMatchObject(
+          CREDENTIALS,
+        );
       } else {
         const cfg = after.flows.find((node) => node.id === CFG_ID);
         const creds = cfg?.credentials as Record<string, unknown> | undefined;
