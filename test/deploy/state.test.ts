@@ -240,6 +240,65 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(awaited.protected_flow).toBe(true);
   });
 
+  it("executes an unchanged draft after re-verifying rev and binding hash", async () => {
+    const draftId = beginDraft(baseFlows());
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "unchanged" },
+      makeDeps(),
+    );
+    expect(deploy.preview.changed).toBe(false);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps(),
+    );
+    expect(awaited.status).toBe("executed");
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it("fails without executing when live rev advanced since draft_deploy", async () => {
+    const draftId = beginDraft();
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "rev advances" },
+      makeDeps(),
+    );
+    live = { rev: "rev-2", flows: baseFlows() };
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps(),
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/ERR_STALE_REV/);
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
+  });
+
+  it("fails without executing when the draft changed between draft_deploy and await_deploy", async () => {
+    const draftId = beginDraft();
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "approved" } },
+    );
+    const deps = makeDeps({ backend });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "patch later" }, deps);
+    expect(deploy.status).toBe("pending");
+    const draft = draftStore.get(draftId, OWNER);
+    draft.flows = changedFlows().map((node) =>
+      node.id === "n1" ? { ...node, name: "Patched Start" } : node,
+    );
+    draft.seq += 1;
+    draftStore.save(draft);
+
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/draft changed since approval/);
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
+  });
+
   it("rejects an out-of-range await_deploy timeout", async () => {
     const draftId = beginDraft();
     const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "timeout" }, makeDeps());
@@ -320,6 +379,40 @@ describe("chit backend", () => {
       expect(executor.calls).toHaveLength(0);
     },
   );
+
+  it("refuses to settle or execute a chit pending deploy when reloaded with the none backend", async () => {
+    const draftId = beginDraft();
+    const { backend: chitBackend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-d", status: "pending" } }
+        : { json: { request_id: "req-d", status: "approved" } },
+    );
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "downgrade" },
+      makeDeps({ backend: chitBackend }),
+    );
+    const recoveredStore = new DeployStateStore({ dir: join(tmp, "deploys") });
+    const recoveredExecutor = new StubExecutor();
+    const error = await expectMcpRejection(
+      awaitDeploy(
+        { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+        makeDeps({
+          backend: new NoneApprovalBackend(),
+          stateStore: recoveredStore,
+          executor: recoveredExecutor,
+        }),
+      ),
+      "ERR_APPROVAL_DENIED",
+    );
+    expect(error.message).toMatch(/created with chit approval backend/);
+    expect(error.details).toMatchObject({
+      created_backend: "chit",
+      current_backend: "none",
+      reason: "deploy was created with chit approval backend",
+    });
+    expect(recoveredExecutor.calls).toHaveLength(0);
+    expect(recoveredStore.get(deploy.deploy_id)?.status).toBe("pending");
+  });
 
   it("recovers a persisted pending deploy after a restart and executes on approval", async () => {
     const draftId = beginDraft();

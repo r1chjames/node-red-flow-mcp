@@ -6,6 +6,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AuditLog } from "../../src/audit.js";
+import type { ClientIdentity } from "../../src/auth.js";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 import {
   createMcpServer,
@@ -192,6 +193,43 @@ describe("inspect tool registration", () => {
     for (const tool of listed.tools) {
       expect(tool.inputSchema.type).toBe("object");
       expect(registry.tierOf(tool.name)).toBe("read");
+    }
+  });
+
+  it("registers deploy tools through registerAllTools at deploy tier and forbids stage/read callers", async () => {
+    const identities: ClientIdentity[] = [
+      { client: "stager", tier: "stage" },
+      { client: "reader", tier: "read" },
+    ];
+    for (const identity of identities) {
+      const registry = new ToolRegistry();
+      const server = createMcpServer({
+        identity,
+        registry,
+        audit: new AuditLog(join(tmp, "audit.jsonl")),
+        registerTools: (registrar, context) => registerAllTools(registrar, context),
+      });
+      const client = new Client({ name: "inspect-test-client", version: "0.0.0" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      cleanup.push(async () => {
+        await client.close();
+        await server.close();
+      });
+
+      expect(registry.tierOf("draft_deploy")).toBe("deploy");
+      expect(registry.tierOf("await_deploy")).toBe("deploy");
+      const listed = await client.listTools();
+      expect(listed.tools.map((tool) => tool.name)).toEqual(
+        expect.arrayContaining(["draft_deploy", "await_deploy"]),
+      );
+
+      const deploy = await callTool(client, "draft_deploy", { draft_id: "draft-1", note: "test" });
+      expect(deploy.isError).toBe(true);
+      expect(deploy.json.code).toBe("ERR_TIER_FORBIDDEN");
+      const awaitResult = await callTool(client, "await_deploy", { deploy_id: "deploy-1" });
+      expect(awaitResult.isError).toBe(true);
+      expect(awaitResult.json.code).toBe("ERR_TIER_FORBIDDEN");
     }
   });
 
@@ -644,6 +682,8 @@ describe("error surfacing", () => {
         "draft_layout",
         "draft_validate",
         "list_snapshots",
+        "draft_deploy",
+        "await_deploy",
       ].sort(),
     );
 

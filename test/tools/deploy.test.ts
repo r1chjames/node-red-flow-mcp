@@ -253,6 +253,29 @@ describe("deploy tool registration", () => {
     expect(executor.count).toBe(1);
   });
 
+  it("default executor is unconfigured and await_deploy records failed instead of executed", async () => {
+    const draftId = beginDraft();
+    const options = baseOptions();
+    delete options.executor;
+    const { client } = await connect(DEPLOY_IDENTITY, options);
+
+    const deploy = await callTool(client, "draft_deploy", {
+      draft_id: draftId,
+      note: "default executor",
+    });
+    expect(deploy.isError).toBe(false);
+    expect(deploy.json.status).toBe("pending");
+
+    const awaited = await callTool(client, "await_deploy", {
+      deploy_id: deploy.json.deploy_id,
+      timeout_s: 25,
+    });
+    expect(awaited.isError).toBe(false);
+    expect(awaited.json.status).toBe("failed");
+    expect(String(awaited.json.error)).toMatch(/deploy executor not configured until #24/);
+    expect(awaited.json.status).not.toBe("executed");
+  });
+
   it("rejects malformed arguments with ERR_SCHEMA_VALIDATION", async () => {
     const { client } = await connect(DEPLOY_IDENTITY, baseOptions());
     const missingNote = await callTool(client, "draft_deploy", { draft_id: "draft-1" });

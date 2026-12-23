@@ -157,10 +157,17 @@ export interface Executor {
   execute(context: ExecutorContext): Promise<void>;
 }
 
-/** Placeholder executor: performs no Node-RED write until #24 wires the real one. */
+/** Placeholder executor for unit tests: performs no Node-RED write until #24 wires the real one. */
 export class NoopExecutor implements Executor {
   async execute(context: ExecutorContext): Promise<void> {
     void context;
+  }
+}
+
+/** Default executor for tool registration until #24 lands a real snapshot/deploy/comms implementation. */
+export class UnconfiguredExecutor implements Executor {
+  async execute(): Promise<void> {
+    throw new Error("node-red-flow-mcp: deploy executor not configured until #24");
   }
 }
 
@@ -462,6 +469,11 @@ function approvalDeniedError(record: DeployState): McpError {
   });
 }
 
+function failureMessage(error: unknown): string {
+  if (error instanceof McpError) return `${error.code}: ${error.message}`;
+  return error instanceof Error ? error.message : String(error);
+}
+
 function settledResult(record: DeployState): AwaitDeployResult | undefined {
   if (record.status === "pending") return undefined;
   if (record.status === "denied" || record.status === "expired") throw approvalDeniedError(record);
@@ -576,6 +588,18 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
   }
   const alreadySettled = settledResult(initial);
   if (alreadySettled) return alreadySettled;
+  if (initial.backend !== deps.backend.kind) {
+    throw new McpError(
+      "ERR_APPROVAL_DENIED",
+      `deploy ${initial.deploy_id} was created with ${initial.backend} approval backend; refusing to settle with ${deps.backend.kind} backend`,
+      {
+        deploy_id: initial.deploy_id,
+        created_backend: initial.backend,
+        current_backend: deps.backend.kind,
+        reason: `deploy was created with ${initial.backend} approval backend`,
+      },
+    );
+  }
 
   const now = deps.now ?? Date.now;
   const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
@@ -609,6 +633,39 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
         let next: DeployState;
         try {
           const draft = deps.draftStore.get(current.draft_id, current.owner);
+          const live = await deps.client.getFlows();
+          if (live.rev !== current.base_rev) {
+            throw new McpError(
+              "ERR_STALE_REV",
+              `live rev ${live.rev} differs from deploy base_rev ${current.base_rev}; re-validate and draft_deploy again`,
+              { deploy_id: current.deploy_id, base_rev: current.base_rev, live_rev: live.rev },
+            );
+          }
+          const protectedIds = deps.protectedFlows?.() ?? new Set<string>();
+          const validation = validateDraft(draft, {
+            base_flows: stripCredentialValues(live.flows),
+            protectedFlows: protectedIds,
+          });
+          if (!validation.ok) {
+            const first = validation.errors[0];
+            throw new McpError(
+              first?.code ?? "ERR_SCHEMA_VALIDATION",
+              `draft ${draft.draft_id} failed re-validation before execution: ${first?.message ?? "hard errors present"}`,
+              { deploy_id: current.deploy_id, draft_id: draft.draft_id, errors: validation.errors },
+            );
+          }
+          const currentHash = approvalBindingHash({
+            diff: computeDraftDiff(live.flows, draft.flows, current.base_rev),
+            base_rev: current.base_rev,
+            deployment_type: current.deployment_type,
+          });
+          if (currentHash !== current.binding_hash) {
+            throw new McpError(
+              "ERR_APPROVAL_DENIED",
+              `deploy ${current.deploy_id}: draft changed since approval; submit a new draft_deploy`,
+              { deploy_id: current.deploy_id, draft_id: draft.draft_id },
+            );
+          }
           await deps.executor.execute({ deploy: current, draft });
           const at = new Date(now()).toISOString();
           next = { ...current, status: "executed", updated_at: at, executed_at: at };
@@ -617,7 +674,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
             ...current,
             status: "failed",
             updated_at: new Date(now()).toISOString(),
-            error: error instanceof Error ? error.message : String(error),
+            error: failureMessage(error),
           };
         }
         deps.stateStore.save(next);

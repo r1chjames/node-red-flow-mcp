@@ -5,7 +5,7 @@ import {
   awaitDeploy,
   DeployStateStore,
   draftDeploy,
-  NoopExecutor,
+  UnconfiguredExecutor,
   type ApprovalBackend,
   type DeploymentType,
   type Executor,
@@ -84,7 +84,7 @@ export function registerDeployTools(
   const getFlowSource = (): FlowSource => options.client ?? clientFromEnv();
   const getStateStore = (): DeployStateStore => options.stateStore ?? getSharedStateStore();
   const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
-  const getExecutor = (): Executor => options.executor ?? new NoopExecutor();
+  const getExecutor = (): Executor => options.executor ?? new UnconfiguredExecutor();
   const protectedFlows = options.protectedFlows ?? NO_PROTECTED_TABS;
   const deps = () => ({
     draftStore: getDraftStore(),
