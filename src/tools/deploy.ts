@@ -1,0 +1,153 @@
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
+import { z } from "zod";
+import {
+  approvalBackendFromEnv,
+  awaitDeploy,
+  DeployStateStore,
+  draftDeploy,
+  UnconfiguredExecutor,
+  type ApprovalBackend,
+  type DeploymentType,
+  type Executor,
+} from "../deploy/state.js";
+import type { FlowSource } from "../draft/session.js";
+import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
+import type { ServerContext, ToolRegistrar } from "../server.js";
+import { clientFromEnv, invoke } from "./inspect.js";
+
+export interface DeployToolsOptions {
+  /** Override the draft store (tests); defaults to the shared draft store. */
+  store?: DraftStore;
+  /** Read-only live flow source for rev/preview/validation; defaults to NODERED_URL/NODERED_TOKEN. */
+  client?: FlowSource;
+  stateStore?: DeployStateStore;
+  backend?: ApprovalBackend;
+  executor?: Executor;
+  /** Protected tab ids; empty until #31 ships src/config/protected.ts. */
+  protectedFlows?: () => Set<string>;
+  now?: () => number;
+  pollIntervalMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+}
+
+// shortcut: protected-flow allowlist is empty until #31 adds src/config/protected.ts;
+// upgrade by passing that config's ids as protectedFlows.
+const NO_PROTECTED_TABS = (): Set<string> => new Set<string>();
+
+let sharedStateStore: DeployStateStore | undefined;
+
+function getSharedStateStore(): DeployStateStore {
+  sharedStateStore ??= new DeployStateStore();
+  return sharedStateStore;
+}
+
+function errorResult(payload: Record<string, unknown>): CallToolResult {
+  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
+}
+
+function deployTool<S extends z.ZodRawShape>(
+  registrar: ToolRegistrar,
+  name: string,
+  description: string,
+  shape: S,
+  handler: (args: z.infer<z.ZodObject<S>>, context: ServerContext) => Promise<CallToolResult>,
+): void {
+  const schema = z.object(shape);
+  registrar.registerTool({
+    name,
+    description,
+    tier: "deploy",
+    inputSchema: shape,
+    handler: (rawArgs: Record<string, unknown>, context: ServerContext) => {
+      const parsed = schema.safeParse(rawArgs);
+      if (!parsed.success) {
+        return Promise.resolve(
+          errorResult({
+            code: "ERR_SCHEMA_VALIDATION",
+            tool: name,
+            message: `invalid arguments for tool "${name}"`,
+            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
+          }),
+        );
+      }
+      return handler(parsed.data, context);
+    },
+  });
+}
+
+export function registerDeployTools(
+  registrar: ToolRegistrar,
+  _context: ServerContext,
+  options: DeployToolsOptions = {},
+): void {
+  const getDraftStore = (): DraftStore => options.store ?? getSharedDraftStore();
+  const getFlowSource = (): FlowSource => options.client ?? clientFromEnv();
+  const getStateStore = (): DeployStateStore => options.stateStore ?? getSharedStateStore();
+  const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
+  const getExecutor = (): Executor => options.executor ?? new UnconfiguredExecutor();
+  const protectedFlows = options.protectedFlows ?? NO_PROTECTED_TABS;
+  const deps = () => ({
+    draftStore: getDraftStore(),
+    client: getFlowSource(),
+    stateStore: getStateStore(),
+    backend: getBackend(),
+    executor: getExecutor(),
+    protectedFlows,
+    ...(options.now !== undefined ? { now: options.now } : {}),
+    ...(options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : {}),
+    ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+  });
+
+  deployTool(
+    registrar,
+    "draft_deploy",
+    'Re-validate a staged draft against live flows (hard errors refuse), bind the approval request to the diff/base_rev/deployment_type hash, and create a pending deploy. Returns {deploy_id, status:"pending", chit_request_id?, preview}; nothing is deployed until await_deploy.',
+    {
+      draft_id: z.string().min(1).describe("draft id returned by draft_begin"),
+      deployment_type: z
+        .enum(["nodes", "flows", "full", "reload"])
+        .optional()
+        .describe("deployment scope; defaults to nodes"),
+      note: z.string().min(1).max(500).describe("caller note recorded with the deploy"),
+    },
+    (args, context) =>
+      invoke(() =>
+        draftDeploy(
+          {
+            draft_id: args.draft_id,
+            ownerClient: context.identity.client,
+            deployment_type: args.deployment_type as DeploymentType | undefined,
+            note: args.note,
+          },
+          deps(),
+        ),
+      ),
+  );
+
+  deployTool(
+    registrar,
+    "await_deploy",
+    "Long-poll a pending deploy for approval and execute it once on approval. Returns pending at the timeout boundary; denied or expired approvals return ERR_APPROVAL_DENIED; terminal deploys are idempotent and never execute twice.",
+    {
+      deploy_id: z.string().min(1).describe("deploy id returned by draft_deploy"),
+      timeout_s: z
+        .number()
+        .int()
+        .min(1)
+        .max(600)
+        .optional()
+        .describe("max seconds to poll before returning pending; defaults to 25, max 600"),
+    },
+    (args, context) =>
+      invoke(() =>
+        awaitDeploy(
+          {
+            deploy_id: args.deploy_id,
+            ownerClient: context.identity.client,
+            ...(args.timeout_s !== undefined ? { timeout_s: args.timeout_s } : {}),
+          },
+          deps(),
+        ),
+      ),
+  );
+}

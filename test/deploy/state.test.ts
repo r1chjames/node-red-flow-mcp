@@ -1,0 +1,441 @@
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { approvalBindingHash, ChitGatewayClient, type FetchLike } from "../../src/chit/client.js";
+import { computeDraftDiff } from "../../src/diff/diff.js";
+import type { FlowSource } from "../../src/draft/session.js";
+import { DraftStore } from "../../src/draft/store.js";
+import {
+  approvalBackendFromEnv,
+  awaitDeploy,
+  ChitApprovalBackend,
+  DeployStateStore,
+  draftDeploy,
+  NoneApprovalBackend,
+  type DeployDeps,
+  type Executor,
+  type ExecutorContext,
+} from "../../src/deploy/state.js";
+import { McpError } from "../../src/errors.js";
+import type { NodeRedNode } from "../../src/nodered/types.js";
+
+const OWNER = "deployer";
+const BASE_REV = "rev-1";
+
+function baseFlows(): NodeRedNode[] {
+  return [
+    { id: "tab1", type: "tab", label: "Test Tab" },
+    { id: "n1", type: "inject", z: "tab1", name: "Start", wires: [["n2"]] },
+    { id: "n2", type: "debug", z: "tab1", name: "Out", wires: [[]] },
+  ];
+}
+
+function changedFlows(): NodeRedNode[] {
+  return baseFlows().map((node) => (node.id === "n2" ? { ...node, name: "Changed Out" } : node));
+}
+
+class StubExecutor implements Executor {
+  readonly calls: ExecutorContext[] = [];
+
+  async execute(context: ExecutorContext): Promise<void> {
+    this.calls.push(context);
+  }
+}
+
+interface FakeFetchCall {
+  method: string;
+  url: string;
+  body: Record<string, unknown>;
+}
+
+function fakeChitFetch(handler: (call: FakeFetchCall) => { status?: number; json: unknown }): {
+  fetch: FetchLike;
+  calls: FakeFetchCall[];
+} {
+  const calls: FakeFetchCall[] = [];
+  const fetch: FetchLike = async (input, init) => {
+    const method = init?.method ?? "GET";
+    const body =
+      typeof init?.body === "string"
+        ? (JSON.parse(init.body) as Record<string, unknown>)
+        : ({} as Record<string, unknown>);
+    const call: FakeFetchCall = { method, url: input, body };
+    calls.push(call);
+    const result = handler(call);
+    return new Response(JSON.stringify(result.json), {
+      status: result.status ?? 200,
+      headers: { "content-type": "application/json" },
+    });
+  };
+  return { fetch, calls };
+}
+
+function chitBackendWith(handler: (call: FakeFetchCall) => { status?: number; json: unknown }): {
+  backend: ChitApprovalBackend;
+  calls: FakeFetchCall[];
+} {
+  const fake = fakeChitFetch(handler);
+  const client = new ChitGatewayClient({
+    baseUrl: "http://chit.test",
+    token: "chit-token",
+    fetch: fake.fetch,
+  });
+  return { backend: new ChitApprovalBackend(client), calls: fake.calls };
+}
+
+async function expectMcpRejection(promise: Promise<unknown>, code: string): Promise<McpError> {
+  try {
+    await promise;
+  } catch (err) {
+    expect(err).toBeInstanceOf(McpError);
+    const mcpError = err as McpError;
+    expect(mcpError.code).toBe(code);
+    return mcpError;
+  }
+  throw new Error(`expected rejection with ${code}`);
+}
+
+let tmp: string;
+let now: number;
+let draftStore: DraftStore;
+let stateStore: DeployStateStore;
+let executor: StubExecutor;
+let live: { rev: string; flows: NodeRedNode[] };
+
+beforeEach(() => {
+  tmp = mkdtempSync(join(tmpdir(), "deploy-state-test-"));
+  now = 1_700_000_000_000;
+  draftStore = new DraftStore({
+    dir: join(tmp, "drafts"),
+    now: () => now,
+    sweepIntervalMs: 0,
+  });
+  stateStore = new DeployStateStore({ dir: join(tmp, "deploys") });
+  executor = new StubExecutor();
+  live = { rev: BASE_REV, flows: baseFlows() };
+});
+
+afterEach(() => {
+  draftStore.close();
+  rmSync(tmp, { recursive: true, force: true });
+});
+
+function beginDraft(flows: NodeRedNode[] = changedFlows()): string {
+  return draftStore.begin({
+    owner: { client: OWNER, tier: "deploy" },
+    base_rev: BASE_REV,
+    flows,
+    description: "deploy state test",
+  }).draft_id;
+}
+
+function makeDeps(overrides: Partial<DeployDeps> = {}): DeployDeps {
+  const source: FlowSource = { getFlows: async () => ({ rev: live.rev, flows: live.flows }) };
+  return {
+    draftStore,
+    client: source,
+    stateStore,
+    backend: new NoneApprovalBackend(),
+    executor,
+    now: () => now,
+    pollIntervalMs: 1000,
+    sleep: async (ms: number) => {
+      now += ms;
+      await Promise.resolve();
+    },
+    ...overrides,
+  };
+}
+
+function stateFile(deployId: string): string {
+  return join(tmp, "deploys", `${deployId}.json`);
+}
+
+describe("approval backend selection", () => {
+  it("defaults to none and requires chit credentials when chit is selected", () => {
+    expect(approvalBackendFromEnv({}).kind).toBe("none");
+    expect(approvalBackendFromEnv({ DEPLOY_APPROVAL: "none" }).kind).toBe("none");
+    expect(() => approvalBackendFromEnv({ DEPLOY_APPROVAL: "chit" })).toThrow(/CHIT_URL/);
+    expect(
+      approvalBackendFromEnv({
+        DEPLOY_APPROVAL: "chit",
+        CHIT_URL: "http://chit.test",
+        CHIT_TOKEN: "t",
+      }).kind,
+    ).toBe("chit");
+    expect(() => approvalBackendFromEnv({ DEPLOY_APPROVAL: "magic" })).toThrow(/DEPLOY_APPROVAL/);
+  });
+});
+
+describe("draftDeploy / awaitDeploy", () => {
+  it("none backend: returns pending, executes once on first await_deploy, and is idempotent", async () => {
+    const draftId = beginDraft();
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "deploy it" },
+      makeDeps(),
+    );
+    expect(deploy.status).toBe("pending");
+    expect(deploy.chit_request_id).toBeUndefined();
+    expect(deploy.protected_flow).toBe(false);
+    expect(deploy.preview.changed).toBe(true);
+    expect(deploy.preview.totals.modified).toBe(1);
+    expect(statSync(join(tmp, "deploys")).mode & 0o777).toBe(0o700);
+    expect(statSync(stateFile(deploy.deploy_id)).mode & 0o777).toBe(0o600);
+    expect(executor.calls).toHaveLength(0);
+
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps(),
+    );
+    expect(awaited.status).toBe("executed");
+    expect(awaited.executed_at).toBe(new Date(now).toISOString());
+    expect(executor.calls).toHaveLength(1);
+    expect(executor.calls[0]?.deploy.deploy_id).toBe(deploy.deploy_id);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("executed");
+
+    const again = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps(),
+    );
+    expect(again.status).toBe("executed");
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it("refuses a draft with validation hard errors before creating any state", async () => {
+    const badFlows: NodeRedNode[] = [
+      { id: "tab1", type: "tab", label: "Test Tab" },
+      { id: "n1", type: "function", z: "tab1", func: "if (", wires: [[]] },
+    ];
+    const draftId = beginDraft(badFlows);
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "bad" }, makeDeps()),
+      "ERR_JS_SYNTAX",
+    );
+    expect(error.details?.errors).toBeInstanceOf(Array);
+    expect(readdirSync(join(tmp, "deploys"))).toHaveLength(0);
+    expect(executor.calls).toHaveLength(0);
+  });
+
+  it("refuses draft_deploy when live rev differs from base_rev", async () => {
+    const draftId = beginDraft();
+    live = { rev: "rev-2", flows: baseFlows() };
+    await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "stale" }, makeDeps()),
+      "ERR_STALE_REV",
+    );
+  });
+
+  it("passes the protected-flow flag through to state and result", async () => {
+    const draftId = beginDraft();
+    const deps = makeDeps({ protectedFlows: () => new Set(["tab1"]) });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "protected" }, deps);
+    expect(deploy.protected_flow).toBe(true);
+    const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
+    expect(persisted.protected_flow).toBe(true);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.protected_flow).toBe(true);
+  });
+
+  it("executes an unchanged draft after re-verifying rev and binding hash", async () => {
+    const draftId = beginDraft(baseFlows());
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "unchanged" },
+      makeDeps(),
+    );
+    expect(deploy.preview.changed).toBe(false);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps(),
+    );
+    expect(awaited.status).toBe("executed");
+    expect(executor.calls).toHaveLength(1);
+  });
+
+  it("fails without executing when live rev advanced since draft_deploy", async () => {
+    const draftId = beginDraft();
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "rev advances" },
+      makeDeps(),
+    );
+    live = { rev: "rev-2", flows: baseFlows() };
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps(),
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/ERR_STALE_REV/);
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
+  });
+
+  it("fails without executing when the draft changed between draft_deploy and await_deploy", async () => {
+    const draftId = beginDraft();
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "approved" } },
+    );
+    const deps = makeDeps({ backend });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "patch later" }, deps);
+    expect(deploy.status).toBe("pending");
+    const draft = draftStore.get(draftId, OWNER);
+    draft.flows = changedFlows().map((node) =>
+      node.id === "n1" ? { ...node, name: "Patched Start" } : node,
+    );
+    draft.seq += 1;
+    draftStore.save(draft);
+
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/draft changed since approval/);
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
+  });
+
+  it("rejects an out-of-range await_deploy timeout", async () => {
+    const draftId = beginDraft();
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "timeout" }, makeDeps());
+    await expectMcpRejection(
+      awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 601 }, makeDeps()),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(executor.calls).toHaveLength(0);
+  });
+});
+
+describe("chit backend", () => {
+  it("binds the hash and returns pending at the 25s timeout boundary", async () => {
+    const draftId = beginDraft();
+    const { backend, calls } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "pending" } },
+    );
+    const deps = makeDeps({ backend });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "chit deploy" }, deps);
+    expect(deploy.status).toBe("pending");
+    expect(deploy.chit_request_id).toBe("req-1");
+    expect(calls[0]?.body.binding_hash).toBe(
+      approvalBindingHash({
+        diff: computeDraftDiff(live.flows, changedFlows(), BASE_REV),
+        base_rev: BASE_REV,
+        deployment_type: "nodes",
+      }),
+    );
+
+    const start = now;
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    const elapsed = now - start;
+    expect(awaited.status).toBe("pending");
+    expect(awaited.chit_request_id).toBe("req-1");
+    expect(elapsed).toBeGreaterThanOrEqual(24_000);
+    expect(elapsed).toBeLessThanOrEqual(26_000);
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("pending");
+    expect(calls.some((call) => call.method === "GET" && call.url.endsWith("/actions/req-1"))).toBe(true);
+  });
+
+  it.each(["denied", "expired"] as const)(
+    "maps chit %s to ERR_APPROVAL_DENIED, never executes, and does not retry",
+    async (terminal) => {
+      const draftId = beginDraft();
+      const { backend, calls } = chitBackendWith((call) =>
+        call.method === "POST"
+          ? { json: { request_id: "req-1", status: "pending" } }
+          : { json: { request_id: "req-1", status: terminal, reason: "not approved" } },
+      );
+      const deps = makeDeps({ backend });
+      const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "chit deploy" }, deps);
+      const error = await expectMcpRejection(
+        awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 }, deps),
+        "ERR_APPROVAL_DENIED",
+      );
+      expect(error.details).toMatchObject({
+        deploy_id: deploy.deploy_id,
+        status: terminal,
+        chit_request_id: "req-1",
+        reason: "not approved",
+      });
+      expect(executor.calls).toHaveLength(0);
+      expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe(terminal);
+      const pollsAfterFirst = calls.filter((call) => call.method === "GET").length;
+      expect(pollsAfterFirst).toBe(1);
+
+      await expectMcpRejection(
+        awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 }, deps),
+        "ERR_APPROVAL_DENIED",
+      );
+      expect(calls.filter((call) => call.method === "GET")).toHaveLength(pollsAfterFirst);
+      expect(executor.calls).toHaveLength(0);
+    },
+  );
+
+  it("refuses to settle or execute a chit pending deploy when reloaded with the none backend", async () => {
+    const draftId = beginDraft();
+    const { backend: chitBackend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-d", status: "pending" } }
+        : { json: { request_id: "req-d", status: "approved" } },
+    );
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "downgrade" },
+      makeDeps({ backend: chitBackend }),
+    );
+    const recoveredStore = new DeployStateStore({ dir: join(tmp, "deploys") });
+    const recoveredExecutor = new StubExecutor();
+    const error = await expectMcpRejection(
+      awaitDeploy(
+        { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+        makeDeps({
+          backend: new NoneApprovalBackend(),
+          stateStore: recoveredStore,
+          executor: recoveredExecutor,
+        }),
+      ),
+      "ERR_APPROVAL_DENIED",
+    );
+    expect(error.message).toMatch(/created with chit approval backend/);
+    expect(error.details).toMatchObject({
+      created_backend: "chit",
+      current_backend: "none",
+      reason: "deploy was created with chit approval backend",
+    });
+    expect(recoveredExecutor.calls).toHaveLength(0);
+    expect(recoveredStore.get(deploy.deploy_id)?.status).toBe("pending");
+  });
+
+  it("recovers a persisted pending deploy after a restart and executes on approval", async () => {
+    const draftId = beginDraft();
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-9", status: "pending" } }
+        : { json: { request_id: "req-9", status: "approved" } },
+    );
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "restart" },
+      makeDeps({ backend }),
+    );
+    expect(deploy.status).toBe("pending");
+
+    const recoveredStore = new DeployStateStore({ dir: join(tmp, "deploys") });
+    const recoveredExecutor = new StubExecutor();
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      makeDeps({ backend, stateStore: recoveredStore, executor: recoveredExecutor }),
+    );
+    expect(awaited.status).toBe("executed");
+    expect(awaited.chit_request_id).toBe("req-9");
+    expect(recoveredExecutor.calls).toHaveLength(1);
+    expect(recoveredStore.get(deploy.deploy_id)?.status).toBe("executed");
+  });
+});
