@@ -61,7 +61,7 @@ Claude Code / Hermes / Pi (Paseo)
 | `read` (default, tokenless stdio) | Inspect, schema discovery, diagnose and `list_snapshots`                                                                                                              |
 | `stage`                           | `draft_begin`, `draft_patch`, `draft_layout`, `draft_validate`, `draft_diff`, `draft_export`, `draft_rebase`, `draft_discard`, `trigger_inject` (non-protected nodes) |
 | `deploy`                          | `draft_deploy`, `await_deploy`, `rollback`                                                                                                                            |
-| `admin`                           | `install_module`, `remove_module`, `set_context`, `set_runtime_state`, deleting flows or referenced config nodes                                                      |
+| `admin`                           | `install_module`, `remove_module`, `set_runtime_state`, deleting flows or referenced config nodes                                                                     |
 
 Tier refusal returns `ERR_TIER_FORBIDDEN`. Anything absent from the tier map is unreachable.
 
@@ -199,12 +199,11 @@ not cut the call at ~60s; the agent loops while it returns `pending` / `running`
 
 ### Admin
 
-| Tool                | Tier    | Key inputs                     | Returns / behaviour                                        |
-| ------------------- | ------- | ------------------------------ | ---------------------------------------------------------- |
-| `install_module`    | `admin` | `module`, `version?`           | `POST /nodes`; invalidates schema cache on completion      |
-| `remove_module`     | `admin` | `module`                       | Removes a module only when zero active nodes use its types |
-| `set_context`       | `admin` | `scope`, `id?`, `key`, `value` | Writes `global` / `flow` / `node` context                  |
-| `set_runtime_state` | `admin` | `state` (`start` / `stop`)     | Changes `/flows/state`                                     |
+| Tool                | Tier    | Key inputs                 | Returns / behaviour                                                                      |
+| ------------------- | ------- | -------------------------- | ---------------------------------------------------------------------------------------- |
+| `install_module`    | `admin` | `module`, `version?`       | `POST /nodes`; invalidates schema cache on completion (waits for slow Longhorn I/O)      |
+| `remove_module`     | `admin` | `module`                   | Removes a module only when zero active nodes use its types; invalidates the schema cache |
+| `set_runtime_state` | `admin` | `state` (`start` / `stop`) | Changes `/flows/state`; warns about full restart and Longhorn cold starts                |
 
 ### Prompts and resources
 

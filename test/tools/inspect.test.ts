@@ -686,6 +686,9 @@ describe("error surfacing", () => {
         "await_deploy",
         "rollback",
         "trigger_inject",
+        "install_module",
+        "remove_module",
+        "set_runtime_state",
       ].sort(),
     );
 
