@@ -386,8 +386,9 @@ integration("Chit-gated deploy/rollback against real Node-RED", () => {
       expect(rolled.restored_snapshot_id).toBe(preDeploySnapshotId);
       expect(safetySnapshotId).not.toBe(preDeploySnapshotId);
       expect(rolled.rev_before).toBe(deployed.rev);
+      // Restoring the exact pre-deploy flows reproduces Node-RED's content-hash rev.
       expect(rolled.rev_after).not.toBe(deployed.rev);
-      expect(rolled.rev_after).not.toBe(baseRev);
+      expect(rolled.rev_after).toBe(baseRev);
       expect(rolled.health_watch).toMatchObject({ skipped: false });
       const rolloutApproval = asRecord(rolled.approval, "rollback approval");
       expect(rolloutApproval).toMatchObject({ backend: "chit", status: "approved" });
