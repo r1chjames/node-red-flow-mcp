@@ -673,6 +673,7 @@ describe("error surfacing", () => {
         "get_debug",
         "get_status",
         "watch",
+        "trace_message",
         "get_logs",
         "draft_begin",
         "draft_discard",
