@@ -49,7 +49,7 @@ const PATCH_OPS = [
     ref: "$debounce",
     z: TAB_ID,
     type: "trigger",
-    fields: { name: "5 min debounce", op: "true", payload: "true", topic: "immersion/debounce" },
+    fields: { name: "5 min debounce", op1: "true", duration: "300", topic: "immersion/debounce" },
   },
   {
     op: "add_node",
@@ -163,10 +163,12 @@ integration("M2 authoring loop against real Node-RED", () => {
     try {
       const original: FlowsResponse = await client.getFlows();
       originalFlows = original.flows;
+      // Merge, not replace: sibling integration tests rely on the container fixtures
+      // (tab_integration) surviving this seed. `nodes` deploys merge by id.
       const seeded = await client.postFlows({
-        flows: BASE_FLOWS,
+        flows: [...original.flows, ...BASE_FLOWS],
         rev: original.rev,
-        deploymentType: "flows",
+        deploymentType: "nodes",
       });
       const base = await client.getFlows();
       expect(base.rev).toBe(seeded.rev);
@@ -175,7 +177,9 @@ integration("M2 authoring loop against real Node-RED", () => {
       const palette = new PaletteCache({ source: client });
       const schemaFields: Array<[string, string[]]> = [
         ["mqtt in", ["name", "topic", "broker"]],
-        ["trigger", ["name", "op", "payload", "topic"]],
+        // Real 5.0.10 trigger exposes op1/op2 (+types), duration, units, bytopic,
+        // topic; it has no bare `op` or `payload` key in its defaults.
+        ["trigger", ["name", "op1", "op2", "duration", "topic"]],
         ["mqtt out", ["name", "topic", "broker"]],
         ["function", ["name", "func", "outputs"]],
       ];
@@ -425,18 +429,10 @@ integration("M2 authoring loop against real Node-RED", () => {
           { method: "POST", url: flowsUrl },
         ]);
       } finally {
-        if (originalFlows !== undefined) {
-          try {
-            const latest = await client.getFlows();
-            await client.postFlows({ flows: originalFlows, rev: latest.rev, deploymentType: "nodes" });
-          } catch {
-            // best-effort restore; the container is discarded after the job
-          }
-        }
         globalThis.fetch = originalFetch;
       }
 
-      expect(writes.length).toBeGreaterThanOrEqual(3);
+      expect(writes.length).toBeGreaterThanOrEqual(2);
       for (const write of writes) {
         expect(write.method).toBe("POST");
         expect(write.url).toBe(flowsUrl);
@@ -448,6 +444,16 @@ integration("M2 authoring loop against real Node-RED", () => {
         cause: error,
       });
     } finally {
+      // Restore in the outermost finally so an early failure (e.g. a palette assertion)
+      // cannot leave the shared container mutated for the sibling integration tests.
+      if (originalFlows !== undefined) {
+        try {
+          const latest = await client.getFlows();
+          await client.postFlows({ flows: originalFlows, rev: latest.rev, deploymentType: "flows" });
+        } catch {
+          // best-effort restore; the container is discarded after the job
+        }
+      }
       globalThis.fetch = originalFetch;
       store.close();
       rmSync(work, { recursive: true, force: true });
