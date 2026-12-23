@@ -44,6 +44,8 @@ jobs:
           data="$(mktemp -d)"
           cp test-integration/fixtures/flows.json "$data/flows.json"
           cp test-integration/settings.cjs "$data/settings.js"
+          mkdir -p "$data/node_modules"
+          cp -R plugin "$data/node_modules/node-red-flow-mcp-probe"
           echo "NODE_RED_DATA_DIR=$data" >> "$GITHUB_ENV"
           chmod -R a+rwX "$data"
           docker run --detach --name node-red-integration \

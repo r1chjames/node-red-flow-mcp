@@ -1,0 +1,10 @@
+{
+  "name": "node-red-flow-mcp-probe",
+  "version": "0.1.0",
+  "description": "Read-only Node-RED runtime hook probe for node-red-flow-mcp.",
+  "node-red": {
+    "plugins": {
+      "mcp-probe": "index.js"
+    }
+  }
+}
