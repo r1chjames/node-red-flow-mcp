@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
@@ -36,6 +36,7 @@ function parseResult(result: CallToolResult): unknown {
 }
 
 function initSnapshotRepo(dir: string): void {
+  mkdirSync(dir, { recursive: true });
   execFileSync("git", ["init", "-q"], { cwd: dir });
   execFileSync(
     "git",
