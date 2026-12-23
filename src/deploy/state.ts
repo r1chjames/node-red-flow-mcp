@@ -98,7 +98,7 @@ export interface ApprovalRequest {
   deploy_id: string;
   binding_hash: string;
   base_rev: string;
-  deployment_type: DeploymentType;
+  deployment_type: DeploymentType | "admin";
   note?: string;
 }
 

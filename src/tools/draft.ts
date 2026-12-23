@@ -25,6 +25,8 @@ export interface DraftToolsOptions {
   store?: DraftStore;
   /** Override the palette schema source used by add_node (tests). */
   schemas?: PatchSchemaSource;
+  /** Shared palette cache invalidated by admin install/remove; defaults to one tied to `client`. */
+  cache?: PaletteCache;
 }
 
 const refSchema = z.string().min(1).max(128).describe('symbolic ref alias such as "$solar_in"');
@@ -184,6 +186,10 @@ export function registerDraftTools(
   let schemas = options.schemas;
   const getSchemas = (): PatchSchemaSource => {
     if (schemas) return schemas;
+    if (options.cache) {
+      schemas = options.cache;
+      return schemas;
+    }
     const resolved = options.client ?? clientFromEnv();
     if (typeof resolved.getNodes !== "function" || typeof resolved.getNodesHtml !== "function") {
       throw new Error("node-red-flow-mcp: draft_patch add_node needs a palette-capable Node-RED client");

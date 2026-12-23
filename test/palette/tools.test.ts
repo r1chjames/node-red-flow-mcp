@@ -139,7 +139,14 @@ describe("palette tool registration", () => {
     expect(names).toContain("list_flows");
     expect(names).toContain("draft_patch");
     // Every read-tier tool stays read; staged draft tools are stage, deploy tools are deploy.
-    const nonRead = new Set(["await_deploy", "rollback", "trigger_inject"]);
+    const nonRead = new Set([
+      "await_deploy",
+      "rollback",
+      "trigger_inject",
+      "install_module",
+      "remove_module",
+      "set_runtime_state",
+    ]);
     for (const tool of listed.tools.filter(
       (candidate) => !candidate.name.startsWith("draft_") && !nonRead.has(candidate.name),
     )) {
@@ -152,6 +159,10 @@ describe("palette tool registration", () => {
     expect(registry.tierOf("draft_deploy")).toBe("deploy");
     expect(registry.tierOf("await_deploy")).toBe("deploy");
     expect(registry.tierOf("rollback")).toBe("deploy");
+    expect(registry.tierOf("install_module")).toBe("admin");
+    expect(registry.tierOf("remove_module")).toBe("admin");
+    expect(registry.tierOf("set_runtime_state")).toBe("admin");
+    expect(registry.tierOf("set_context")).toBeUndefined();
 
     const listTool = listed.tools.find((tool) => tool.name === "list_node_types");
     const listSchema = listTool?.inputSchema as {

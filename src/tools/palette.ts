@@ -14,6 +14,27 @@ export interface PaletteToolsOptions {
   now?: () => number;
 }
 
+/**
+ * Builds a palette cache with a lazily created Admin API client, so registration
+ * never requires NODERED_TOKEN. registerAllTools shares one instance between the
+ * palette read tools and the admin tools that invalidate it.
+ */
+export function createPaletteCache(options: PaletteToolsOptions = {}): PaletteCache {
+  let client = options.client;
+  const getClient = (): NodeRedClient => {
+    client ??= clientFromEnv();
+    return client;
+  };
+  return new PaletteCache({
+    source: {
+      getNodes: () => getClient().getNodes(),
+      getNodesHtml: () => getClient().getNodesHtml(),
+    },
+    ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
+    ...(options.now !== undefined ? { now: options.now } : {}),
+  });
+}
+
 export function registerPaletteTools(
   registrar: ToolRegistrar,
   _context: ServerContext,
@@ -21,11 +42,7 @@ export function registerPaletteTools(
 ): void {
   let cache = options.cache;
   const getCache = (): PaletteCache => {
-    cache ??= new PaletteCache({
-      source: options.client ?? clientFromEnv(),
-      ttlMs: options.ttlMs,
-      now: options.now,
-    });
+    cache ??= createPaletteCache(options);
     return cache;
   };
 
