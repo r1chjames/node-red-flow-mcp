@@ -65,3 +65,23 @@ export interface ModuleInstallResult {
 }
 
 export type NodePatch = Record<string, unknown>;
+
+export interface ProbeEvent {
+  type: string;
+  msgid: string;
+  from: string | null;
+  to: string | null;
+  port: number | null;
+  ts: number;
+  summary: string;
+}
+export interface ProbeEventsQuery {
+  msg_id?: string;
+  node_id?: string;
+  limit?: number;
+}
+export interface ProbeEventsResponse {
+  events: ProbeEvent[];
+  count: number;
+  capacity: number;
+}

@@ -12,6 +12,8 @@ import type {
   NodeSetInfo,
   PostFlowsRequest,
   PostFlowsResult,
+  ProbeEventsQuery,
+  ProbeEventsResponse,
   RuntimeStateResponse,
 } from "./types.js";
 
@@ -336,5 +338,24 @@ export class NodeRedClient {
 
   async removeModule(module: string): Promise<void> {
     await this.request<void>("DELETE", `/nodes/${encodeURI(module)}`, { json: false });
+  }
+
+  async getProbeEvents(query: ProbeEventsQuery = {}): Promise<ProbeEventsResponse> {
+    const params = new URLSearchParams();
+    if (query.msg_id) params.set("msg_id", query.msg_id);
+    if (query.node_id) params.set("node_id", query.node_id);
+    if (query.limit !== undefined && Number.isInteger(query.limit) && query.limit > 0)
+      params.set("limit", String(query.limit));
+    const qs = params.toString();
+    const path = qs ? `/mcp-probe/events?${qs}` : "/mcp-probe/events";
+    const data = await this.request<ProbeEventsResponse>("GET", path);
+    if (!Array.isArray(data?.events)) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        "Node-RED GET /mcp-probe/events response has no events array",
+        { method: "GET", path },
+      );
+    }
+    return data;
   }
 }
