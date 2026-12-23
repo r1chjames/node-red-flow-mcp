@@ -265,6 +265,29 @@ describe("rollbackFlows", () => {
     expect(postedConfig).not.toHaveProperty("credentials");
   });
 
+  it("strips credentials from a legacy target snapshot before POST", async () => {
+    const unstrippedTarget = targetFlows().map((node) =>
+      node.id === "cfg1" ? { ...node, credentials: { password: "old-secret" } } : node,
+    );
+    const targetId = commitDeploySnapshot(unstrippedTarget);
+    expect(store.readSnapshot(targetId).raw).toContain("old-secret");
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+
+    const result = await rollbackFlows(baseOptions(state));
+
+    expect(state.postCalls).toBe(1);
+    expect(state.postArgs?.flows).toEqual(targetFlows());
+    const postedConfig = state.postArgs?.flows.find((node) => node.id === "cfg1");
+    expect(postedConfig).toBeDefined();
+    expect(postedConfig).not.toHaveProperty("credentials");
+    expect(JSON.stringify(state.postArgs?.flows)).not.toContain("old-secret");
+    expect(JSON.stringify(state.postArgs?.flows)).not.toContain("credentials");
+
+    const safety = store.readSnapshot(result.snapshot_id);
+    expect(safety.raw).not.toContain("old-secret");
+    expect(safety.raw).not.toContain("credentials");
+  });
+
   it("refuses with ERR_APPROVAL_DENIED and does not POST when the approval backend denies", async () => {
     const targetId = commitDeploySnapshot();
     const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };

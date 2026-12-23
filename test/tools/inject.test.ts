@@ -323,6 +323,37 @@ describe("trigger_inject", () => {
     expect(state.injectCalls).toHaveLength(0);
   });
 
+  it("refuses an inject node inside a subflow instanced on a protected tab, and fires one on a safe tab", async () => {
+    const flows: NodeRedNode[] = [
+      ...tabFlows(),
+      { id: "tab_safe_2", type: "tab", label: "Safe two" },
+      { id: "sf_sub", type: "subflow", name: "Shared subflow", in: [], out: [] },
+      { id: "inj_sub", type: "inject", z: "sf_sub", name: "Subflow inject", wires: [[]] },
+      { id: "inst_sub", type: "subflow:sf_sub", z: "tab_heating", name: "Heating instance" },
+      { id: "sf_safe", type: "subflow", name: "Safe subflow", in: [], out: [] },
+      { id: "inj_safe_sub", type: "inject", z: "sf_safe", name: "Safe subflow inject", wires: [[]] },
+      { id: "inst_safe", type: "subflow:sf_safe", z: "tab_safe_2", name: "Safe instance" },
+    ];
+    const state: FakeState = { flows, rev: "rev-1", injectCalls: [], postCalls: 0 };
+    const { client } = await connect(STAGE_IDENTITY, baseOptions(state));
+
+    const refused = await callTool(client, "trigger_inject", { id: "inj_sub" });
+    expect(refused.isError).toBe(true);
+    expect(refused.json.code).toBe("ERR_PROTECTED_FLOW");
+    expect(refused.json.details).toMatchObject({
+      node_id: "inj_sub",
+      flow_id: "tab_heating",
+      subflow_id: "sf_sub",
+      instance_id: "inst_sub",
+      label: "Heating",
+    });
+    expect(state.injectCalls).toHaveLength(0);
+
+    const allowed = await callTool(client, "trigger_inject", { id: "inj_safe_sub" });
+    expect(allowed.isError).toBe(false);
+    expect(state.injectCalls).toEqual([{ id: "inj_safe_sub", payload: undefined }]);
+  });
+
   it("forwards the payload override to POST /inject/:id and returns captured /comms events", async () => {
     const comms = new FakeComms();
     mock = await startMockNodeRed((req) => {

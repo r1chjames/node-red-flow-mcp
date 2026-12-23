@@ -193,10 +193,12 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
           options.healthConnectTimeoutMs ?? DEFAULT_HEALTH_CONNECT_TIMEOUT_MS,
         );
 
+  // Legacy/manual snapshots may still carry credentials; never send them to Node-RED.
+  const targetFlows = stripCredentialValues(target.flows);
   let revAfter: string;
   try {
     const post = await client.postFlows({
-      flows: target.flows,
+      flows: targetFlows,
       rev: current.rev,
       deploymentType: "flows",
     });

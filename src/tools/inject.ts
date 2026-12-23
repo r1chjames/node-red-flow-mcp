@@ -149,13 +149,34 @@ export function registerInjectTools(
             { node_id: args.id, flow_id: flowId },
           );
         }
-        if (isProtectedTab(parent, { protectedFlows: protectedFlows() })) {
+        const protectedOptions = { protectedFlows: protectedFlows() };
+        if (isProtectedTab(parent, protectedOptions)) {
           const label = typeof parent.label === "string" ? parent.label : flowId;
           throw new McpError(
             "ERR_PROTECTED_FLOW",
             `inject node ${args.id} is on protected flow "${label}"; trigger_inject refused at stage tier`,
             { node_id: args.id, flow_id: flowId, label },
           );
+        }
+        if (parent.type === "subflow") {
+          const instanceType = `subflow:${parent.id}`;
+          for (const instance of flows) {
+            if (instance.type !== instanceType || typeof instance.z !== "string") continue;
+            const tab = flows.find((candidate) => candidate.id === instance.z && candidate.type === "tab");
+            if (!tab || !isProtectedTab(tab, protectedOptions)) continue;
+            const label = typeof tab.label === "string" ? tab.label : tab.id;
+            throw new McpError(
+              "ERR_PROTECTED_FLOW",
+              `inject node ${args.id} is in subflow "${parent.id}" instanced on protected flow "${label}" (${tab.id}); trigger_inject refused at stage tier`,
+              {
+                node_id: args.id,
+                flow_id: tab.id,
+                subflow_id: parent.id,
+                instance_id: instance.id,
+                label,
+              },
+            );
+          }
         }
         if (args.payload !== undefined && !isPlainRecord(args.payload)) {
           throw new McpError("ERR_SCHEMA_VALIDATION", "trigger_inject payload must be a JSON object", {
