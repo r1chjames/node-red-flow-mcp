@@ -23,6 +23,7 @@ export interface TraceToolsOptions {
 const MAX_TRACE_SECONDS = 60;
 const DEFAULT_POLL_INTERVAL_MS = 200;
 const EVENT_LIMIT = 500;
+const ALIAS_PATTERN = /^[0-9a-f]{12}$/;
 
 interface Hop {
   from_node: string;
@@ -158,7 +159,11 @@ export function registerTraceTools(
     "trace_message",
     "Trace one message hop by hop through the optional read-only /mcp-probe events plugin for up to 60 seconds and return correlated hops as JSON, a table and a mermaid sequence diagram.",
     {
-      msg_id: z.string().min(1).optional().describe("message id to trace"),
+      msg_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("raw _msgid or 12-hex correlated_msg_id from /mcp-probe/events"),
       node_id: z.string().min(1).optional().describe("node id where the traced message enters"),
       seconds: z
         .number()
@@ -173,46 +178,68 @@ export function registerTraceTools(
         if (!args.msg_id && !args.node_id) {
           throw new McpError("ERR_SCHEMA_VALIDATION", "trace_message requires msg_id or node_id");
         }
+        if (args.msg_id && args.node_id) {
+          throw new McpError("ERR_SCHEMA_VALIDATION", "trace_message accepts msg_id or node_id, not both");
+        }
         const client = getClient();
-        const polls = Math.max(1, Math.ceil((args.seconds * 1000) / pollIntervalMs));
+        const windowMs = args.seconds * 1000;
+        const aliasMode = args.msg_id !== undefined && ALIAS_PATTERN.test(args.msg_id);
         const observed: ProbeEvent[] = [];
-        const seen = new Set<string>();
+        const counts = new Map<string, number>();
         let baseline = new Set<string>();
         let selectedAlias: string | null = null;
 
         const record = (events: ProbeEvent[]): void => {
+          const snapshotOrdinals = new Map<string, number>();
           for (const event of events) {
             const key = eventKey(event);
-            if (seen.has(key)) continue;
-            seen.add(key);
+            const ordinal = snapshotOrdinals.get(key) ?? 0;
+            snapshotOrdinals.set(key, ordinal + 1);
+            if (ordinal < (counts.get(key) ?? 0)) continue;
+            counts.set(key, ordinal + 1);
             observed.push(event);
           }
         };
 
-        for (let pollIndex = 0; pollIndex < polls; pollIndex += 1) {
-          if (pollIndex > 0) await wait(pollIntervalMs);
-          const response = args.msg_id
-            ? await client.getProbeEvents({ msg_id: args.msg_id, limit: EVENT_LIMIT })
-            : await client.getProbeEvents({ limit: EVENT_LIMIT });
+        let pollIndex = 0;
+        let elapsed = 0;
+        for (;;) {
+          const response =
+            args.msg_id && !aliasMode
+              ? await client.getProbeEvents({ msg_id: args.msg_id, limit: EVENT_LIMIT })
+              : await client.getProbeEvents({ limit: EVENT_LIMIT });
           const snapshot = response.events;
           record(snapshot);
-          if (args.msg_id) continue;
-          const nodeId = args.node_id ?? "";
-          if (pollIndex === 0) {
-            baseline = new Set(
-              snapshot.filter((event) => touching(event, nodeId)).map((event) => event.msgid),
-            );
-          } else if (selectedAlias === null) {
-            const fresh = snapshot.filter((event) => touching(event, nodeId) && !baseline.has(event.msgid));
-            const best = newestEvent(fresh);
-            if (best) selectedAlias = best.msgid;
+          if (!args.msg_id) {
+            const nodeId = args.node_id ?? "";
+            if (pollIndex === 0) {
+              baseline = new Set(
+                snapshot.filter((event) => touching(event, nodeId)).map((event) => event.msgid),
+              );
+            } else if (selectedAlias === null) {
+              const fresh = snapshot.filter((event) => touching(event, nodeId) && !baseline.has(event.msgid));
+              const best = newestEvent(fresh);
+              if (best) selectedAlias = best.msgid;
+            }
           }
+          pollIndex += 1;
+          if (elapsed >= windowMs) break;
+          const delay = Math.min(pollIntervalMs, windowMs - elapsed);
+          await wait(delay);
+          elapsed += delay;
         }
 
-        if (args.msg_id) {
+        if (aliasMode) {
+          selectedAlias = observed.some((event) => event.msgid === args.msg_id)
+            ? (args.msg_id ?? null)
+            : null;
+        } else if (args.msg_id) {
           selectedAlias = observed[0]?.msgid ?? null;
         } else if (selectedAlias === null) {
-          const baselineEvents = observed.filter((event) => baseline.has(event.msgid));
+          const nodeId = args.node_id ?? "";
+          const baselineEvents = observed.filter(
+            (event) => baseline.has(event.msgid) && touching(event, nodeId),
+          );
           const best = newestEvent(baselineEvents);
           if (best) selectedAlias = best.msgid;
         }

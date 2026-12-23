@@ -135,6 +135,24 @@ integration("trace_message against the real Node-RED probe plugin", () => {
       for (const id of [INJECT_ID, FN1, FN2, FN3]) expect(parsed.table).toContain(id);
       expect(parsed.mermaid).toContain("sequenceDiagram");
       expect((parsed.mermaid.match(/->>/g) ?? []).length).toBeGreaterThanOrEqual(3);
+
+      const alias = parsed.correlated_msg_id;
+      if (!alias) throw new Error("expected a correlated_msg_id");
+      const aliasResult = (await definition.handler(
+        { msg_id: alias, seconds: 1 },
+        context,
+      )) as CallToolResult;
+      expect(aliasResult.isError).not.toBe(true);
+      const aliasText = aliasResult.content.find((item) => item.type === "text");
+      if (!aliasText || aliasText.type !== "text") throw new Error("expected a text result");
+      const aliasParsed = JSON.parse(aliasText.text) as TraceOutput;
+      expect(aliasParsed.correlated_msg_id).toBe(alias);
+      expect(aliasParsed.hops).toEqual(parsed.hops);
+      expect(aliasParsed.hops.map((hop) => [hop.from_node, hop.to_node])).toEqual([
+        [INJECT_ID, FN1],
+        [FN1, FN2],
+        [FN2, FN3],
+      ]);
     } finally {
       if (applied) {
         try {

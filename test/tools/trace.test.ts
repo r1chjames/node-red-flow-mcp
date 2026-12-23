@@ -168,6 +168,10 @@ describe("trace_message validation", () => {
       expect(result.isError).toBe(true);
       expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
     }
+    const both = await callTool(client, "trace_message", { msg_id: "m1", node_id: "n1", seconds: 1 });
+    expect(both.isError).toBe(true);
+    expect(both.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(both.json.message).toBe("trace_message accepts msg_id or node_id, not both");
     expect(fake.queries).toEqual([]);
   });
 });
@@ -245,8 +249,9 @@ describe("trace_message polling and correlation", () => {
       { msg_id: "m1", limit: 500 },
       { msg_id: "m1", limit: 500 },
       { msg_id: "m1", limit: 500 },
+      { msg_id: "m1", limit: 500 },
     ]);
-    expect(waitCalls).toEqual([400, 400]);
+    expect(waitCalls).toEqual([400, 400, 200]);
     expect(result.json.query).toEqual({ msg_id: "m1", seconds: 1 });
     expect(result.json.correlated_msg_id).toBe(M);
     expect(result.json.hops).toEqual([
@@ -278,6 +283,102 @@ describe("trace_message polling and correlation", () => {
     expect(mermaid).toContain("n0->>n1: port 0");
     expect(mermaid).toContain("n2->>n3: port 1");
     expect(mermaid).toContain("n1->>n2: port 2");
+  });
+
+  it("accepts a 12-hex probe alias for msg_id and returns empty when the alias is absent", async () => {
+    const M = "bbbbbbbbbbbb";
+    const OTHER = "cccccccccccc";
+    const foundFake = new FakeTraceClient([
+      response([
+        probeEvent("send", M, {
+          from: "node_a",
+          to: "node_b",
+          port: 0,
+          ts: 100,
+          summary: "alias hop",
+        }),
+        probeEvent("send", OTHER, {
+          from: "node_x",
+          to: "node_y",
+          port: 0,
+          ts: 200,
+          summary: "other alias",
+        }),
+      ]),
+    ]);
+    const { client } = await connectTrace({
+      client: foundFake,
+      pollIntervalMs: 1_000,
+      wait: async () => {},
+    });
+
+    const found = await callTool(client, "trace_message", { msg_id: M, seconds: 1 });
+    expect(found.isError).toBe(false);
+    expect(foundFake.queries).toEqual([{ limit: 500 }, { limit: 500 }]);
+    expect(found.json.correlated_msg_id).toBe(M);
+    expect(found.json.hops).toEqual([
+      { from_node: "node_a", to_node: "node_b", port: 0, ts: 100, summary: "alias hop" },
+    ]);
+    expect(found.json.nodes).toEqual(["node_a", "node_b"]);
+
+    const missingFake = new FakeTraceClient([
+      response([
+        probeEvent("send", M, {
+          from: "node_a",
+          to: "node_b",
+          port: 0,
+          ts: 100,
+          summary: "alias hop",
+        }),
+      ]),
+    ]);
+    const { client: missingClient } = await connectTrace({
+      client: missingFake,
+      pollIntervalMs: 1_000,
+      wait: async () => {},
+    });
+    const missing = await callTool(missingClient, "trace_message", {
+      msg_id: "dddddddddddd",
+      seconds: 1,
+    });
+    expect(missing.isError).toBe(false);
+    expect(missingFake.queries).toEqual([{ limit: 500 }, { limit: 500 }]);
+    expect(missing.json).toMatchObject({
+      correlated_msg_id: null,
+      hops: [],
+      nodes: [],
+      table: "(no hops observed)",
+      mermaid: "sequenceDiagram",
+    });
+  });
+
+  it("preserves duplicate identical sends within a snapshot while deduping repeated snapshots", async () => {
+    const M = "eeeeeeeeeeee";
+    const dup = probeEvent("send", M, {
+      from: "node_a",
+      to: "node_b",
+      port: 0,
+      ts: 500,
+      summary: "duplicate send",
+    });
+    const fake = new FakeTraceClient([response([dup, dup])]);
+    const { client } = await connectTrace({
+      client: fake,
+      pollIntervalMs: 1_000,
+      wait: async () => {},
+    });
+
+    const result = await callTool(client, "trace_message", { msg_id: "mdup", seconds: 1 });
+    expect(result.isError).toBe(false);
+    expect(fake.queries).toEqual([
+      { msg_id: "mdup", limit: 500 },
+      { msg_id: "mdup", limit: 500 },
+    ]);
+    expect(result.json.hops).toEqual([
+      { from_node: "node_a", to_node: "node_b", port: 0, ts: 500, summary: "duplicate send" },
+      { from_node: "node_a", to_node: "node_b", port: 0, ts: 500, summary: "duplicate send" },
+    ]);
+    expect(result.json.nodes).toEqual(["node_a", "node_b"]);
   });
 
   it("correlates a new alias appearing after start for node_id, includes its earlier hops and excludes unrelated traffic", async () => {
@@ -325,7 +426,7 @@ describe("trace_message polling and correlation", () => {
 
     const result = await callTool(client, "trace_message", { node_id: "n_in", seconds: 1 });
     expect(result.isError).toBe(false);
-    expect(fake.queries).toEqual([{ limit: 500 }, { limit: 500 }, { limit: 500 }]);
+    expect(fake.queries).toEqual([{ limit: 500 }, { limit: 500 }, { limit: 500 }, { limit: 500 }]);
     expect(result.json.query).toEqual({ node_id: "n_in", seconds: 1 });
     expect(result.json.correlated_msg_id).toBe(NEW);
     expect(result.json.hops).toEqual([
@@ -361,6 +462,13 @@ describe("trace_message polling and correlation", () => {
           ts: 300,
           summary: "later unrelated",
         }),
+        probeEvent("send", OLD, {
+          from: "n_other",
+          to: "n_else",
+          port: 0,
+          ts: 900,
+          summary: "later old branch",
+        }),
       ]),
     ]);
     const { client } = await connectTrace({
@@ -371,7 +479,7 @@ describe("trace_message polling and correlation", () => {
 
     const result = await callTool(client, "trace_message", { node_id: "n_in", seconds: 1 });
     expect(result.isError).toBe(false);
-    expect(fake.queries).toHaveLength(2);
+    expect(fake.queries).toHaveLength(3);
     expect(result.json.correlated_msg_id).toBe(BASE);
     expect(result.json.hops).toEqual([
       { from_node: "n_in", to_node: "n_b", port: 0, ts: 200, summary: "base newest" },
