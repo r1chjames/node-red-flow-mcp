@@ -31,8 +31,28 @@ export interface AdminToolsOptions {
 
 const DEFAULT_APPROVAL_TIMEOUT_MS = 25_000;
 
+// npm package name: unscoped `name` or scoped `@scope/name`, characters [A-Za-z0-9._-].
+const MODULE_NAME_PATTERN = /^(?:@[A-Za-z0-9][A-Za-z0-9._-]*\/)?[A-Za-z0-9][A-Za-z0-9._-]*$/;
+
+const moduleNameSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) =>
+      MODULE_NAME_PATTERN.test(value) &&
+      !value.split("/").some((segment) => segment === "." || segment === ".."),
+    { message: "must be an npm package name: name or @scope/name with letters, digits, . _ -" },
+  );
+
 const RUNTIME_STATE_WARNING =
   "set_runtime_state stops or starts the entire Node-RED flow runtime (all flows, not just one tab). On Longhorn-backed /data, cold-starting a stopped Node-RED pod can take up to 600s.";
+
+function blockingNodeIds(nodes: Array<{ id: string; type: string }>, types: Set<string>): string[] {
+  return nodes
+    .filter((node) => types.has(node.type))
+    .map((node) => node.id)
+    .sort();
+}
 
 function errorResult(payload: Record<string, unknown>): CallToolResult {
   return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
@@ -200,7 +220,7 @@ export function registerAdminTools(
     registrar,
     "remove_module",
     "Remove a Node-RED node module only when zero active nodes use any of its types; refuses with ERR_SCHEMA_VALIDATION naming the blocking node ids otherwise. Requires admin tier and approval, and invalidates the palette cache on success.",
-    { module: z.string().min(1).describe("installed module name to remove") },
+    { module: moduleNameSchema.describe("installed npm package name to remove") },
     (args) =>
       invoke(async () => {
         const adminClient = getClient();
@@ -218,10 +238,7 @@ export function registerAdminTools(
         ];
         const live = await adminClient.getFlows();
         const typeSet = new Set(types);
-        const blocking = live.flows
-          .filter((node) => typeSet.has(node.type))
-          .map((node) => node.id)
-          .sort();
+        const blocking = blockingNodeIds(live.flows, typeSet);
         if (blocking.length > 0) {
           throw new McpError(
             "ERR_SCHEMA_VALIDATION",
@@ -237,6 +254,16 @@ export function registerAdminTools(
           `remove module ${args.module}`,
         );
         const ticket = await waitForApproval(backend, request, "remove_module", options);
+        // Re-check after approval so nodes added during the wait cannot be orphaned.
+        const current = await adminClient.getFlows();
+        const blockingAfter = blockingNodeIds(current.flows, typeSet);
+        if (blockingAfter.length > 0) {
+          throw new McpError(
+            "ERR_SCHEMA_VALIDATION",
+            `cannot remove module "${args.module}": ${blockingAfter.length} active node(s) still use its types`,
+            { module: args.module, types, blocking_node_ids: blockingAfter },
+          );
+        }
         await adminClient.removeModule(args.module);
         getCache().invalidate();
         return {

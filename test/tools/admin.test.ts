@@ -14,12 +14,14 @@ import {
   type ApprovalRequest,
   type ApprovalTicket,
 } from "../../src/deploy/state.js";
+import { DraftStore } from "../../src/draft/store.js";
 import { NodeRedClient } from "../../src/nodered/client.js";
 import type { NodeRedNode, NodeSetInfo } from "../../src/nodered/types.js";
 import { PaletteCache } from "../../src/palette/cache.js";
 import { createMcpServer, type ServerContext, type ToolRegistrar } from "../../src/server.js";
 import { ToolRegistry } from "../../src/tiers.js";
 import { registerAdminTools, type AdminToolsOptions } from "../../src/tools/admin.js";
+import { registerDraftTools } from "../../src/tools/draft.js";
 import { registerAllTools } from "../../src/tools/index.js";
 import { registerPaletteTools } from "../../src/tools/palette.js";
 import { startMockNodeRed, type MockNodeRed, type MockReply } from "../mock-nodered.js";
@@ -215,6 +217,7 @@ interface ConnectOptions {
   state?: AdminMockState;
   admin?: Partial<AdminToolsOptions>;
   withPalette?: boolean;
+  withDraft?: boolean;
   registerAll?: boolean;
 }
 
@@ -239,6 +242,15 @@ async function connect(
       }
       if (options.withPalette) {
         registerPaletteTools(registrar, context, { client: nodeRed, cache });
+      }
+      if (options.withDraft) {
+        const draftStore = new DraftStore({
+          dir: join(tmp, "drafts"),
+          now: () => Date.now(),
+          sweepIntervalMs: 0,
+        });
+        cleanup.push(async () => draftStore.close());
+        registerDraftTools(registrar, context, { client: nodeRed, store: draftStore, cache });
       }
       registerAdminTools(registrar, context, {
         client: nodeRed,
@@ -335,6 +347,22 @@ describe("admin tool registration", () => {
     expect(mock?.requests).toHaveLength(0);
     expect(state.installCalls).toEqual([]);
   });
+
+  it("rejects path/argument injection in remove_module and accepts a scoped package name", async () => {
+    const { client, state } = await connect();
+    for (const module of ["../flows", "acme#x", "a?x=1", "a/b"]) {
+      const result = await callTool(client, "remove_module", { module });
+      expect(result.isError).toBe(true);
+      expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+    expect(mock?.requests).toHaveLength(0);
+    expect(state.removeCalls).toEqual([]);
+
+    const scoped = await callTool(client, "remove_module", { module: "@scope/pkg" });
+    expect(scoped.isError).toBe(false);
+    expect(state.removeCalls).toEqual(["@scope/pkg"]);
+    expect(mock?.requests.find((request) => request.method === "DELETE")?.path).toBe("/nodes/@scope/pkg");
+  });
 });
 
 describe("admin approvals", () => {
@@ -429,6 +457,21 @@ describe("admin approvals", () => {
   });
 });
 
+class LateNodeBackend implements ApprovalBackend {
+  readonly kind = "none" as const;
+
+  constructor(private readonly state: AdminMockState) {}
+
+  async requestApproval(): Promise<ApprovalTicket> {
+    return { status: "pending" };
+  }
+
+  async pollApproval(): Promise<ApprovalTicket> {
+    this.state.flows.push({ id: "acme_late", type: "acme-sensor", z: "tab_safe" });
+    return { status: "approved" };
+  }
+}
+
 describe("remove_module", () => {
   it("refuses with ERR_SCHEMA_VALIDATION naming blocking node ids and never calls DELETE", async () => {
     const state = freshState({
@@ -447,6 +490,23 @@ describe("remove_module", () => {
       module: ACME_MODULE,
       types: ["acme-config", "acme-sensor"],
       blocking_node_ids: ["acme_1"],
+    });
+    expect(state.removeCalls).toEqual([]);
+    expect(mock?.requests.some((request) => request.method === "DELETE")).toBe(false);
+  });
+
+  it("re-checks active nodes after approval and refuses if a node appeared during the wait", async () => {
+    const state = freshState();
+    const backend = new LateNodeBackend(state);
+    const { client } = await connect({ state, admin: { backend } });
+
+    const result = await callTool(client, "remove_module", { module: ACME_MODULE });
+    expect(result.isError).toBe(true);
+    expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(result.json.details).toEqual({
+      module: ACME_MODULE,
+      types: ["acme-config", "acme-sensor"],
+      blocking_node_ids: ["acme_late"],
     });
     expect(state.removeCalls).toEqual([]);
     expect(mock?.requests.some((request) => request.method === "DELETE")).toBe(false);
@@ -537,6 +597,37 @@ describe("install_module", () => {
     expect(result.isError).toBe(false);
     expect(result.json.version).toBeUndefined();
     expect(state.installCalls).toEqual([{ module: FIXTURE_MODULE }]);
+  });
+
+  it("shares the palette cache with draft tools so install invalidation reaches draft_patch add_node", async () => {
+    const state = freshState();
+    state.onInstall = () => addFixtureModule(state);
+    const { client } = await connect({ state, withDraft: true });
+
+    const begin = await callTool(client, "draft_begin", {});
+    expect(begin.isError).toBe(false);
+    const draftId = begin.json.draft_id as string;
+
+    const before = await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "add_node", z: "tab_safe", type: FIXTURE_TYPE }],
+    });
+    expect(before.isError).toBe(true);
+    expect(before.json.code).toBe("ERR_UNKNOWN_NODE_TYPE");
+    const readsBefore =
+      mock?.requests.filter((request) => request.method === "GET" && request.path === "/nodes").length ?? 0;
+
+    const installed = await callTool(client, "install_module", { module: FIXTURE_MODULE });
+    expect(installed.isError).toBe(false);
+
+    const after = await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "add_node", z: "tab_safe", type: FIXTURE_TYPE }],
+    });
+    expect(after.isError).toBe(false);
+    const readsAfter =
+      mock?.requests.filter((request) => request.method === "GET" && request.path === "/nodes").length ?? 0;
+    expect(readsAfter).toBeGreaterThan(readsBefore);
   });
 });
 

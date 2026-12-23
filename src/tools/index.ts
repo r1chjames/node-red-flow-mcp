@@ -17,7 +17,7 @@ export function registerAllTools(registrar: ToolRegistrar, context: ServerContex
   registerPaletteTools(registrar, context, { cache: paletteCache });
   registerCommsTools(registrar, context);
   registerLogsTools(registrar, context);
-  registerDraftTools(registrar, context);
+  registerDraftTools(registrar, context, { cache: paletteCache });
   registerSnapshotTools(registrar, context);
   registerDeployTools(registrar, context);
   registerInjectTools(registrar, context);
