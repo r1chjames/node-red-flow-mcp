@@ -163,12 +163,13 @@ integration("M2 authoring loop against real Node-RED", () => {
     try {
       const original: FlowsResponse = await client.getFlows();
       originalFlows = original.flows;
-      // Merge, not replace: sibling integration tests rely on the container fixtures
-      // (tab_integration) surviving this seed. `nodes` deploys merge by id.
+      // Replace the container flows with the base fixture for this test; the outer
+      // finally restores `originalFlows` so sibling integration tests (export.test.ts)
+      // still see the container's seeded tab_integration fixture afterwards.
       const seeded = await client.postFlows({
-        flows: [...original.flows, ...BASE_FLOWS],
+        flows: BASE_FLOWS,
         rev: original.rev,
-        deploymentType: "nodes",
+        deploymentType: "flows",
       });
       const base = await client.getFlows();
       expect(base.rev).toBe(seeded.rev);
