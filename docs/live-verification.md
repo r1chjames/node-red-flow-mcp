@@ -149,7 +149,9 @@ container (`test-integration/chit-cycle.test.ts`, `integration.yml`).
    from the phone as in Step 3.
 2. Expect `restored_snapshot_id == <PRE_DEPLOY_SNAPSHOT_ID>`, a new safety
    `snapshot_id` (`<PRE_ROLLBACK_SNAPSHOT_ID>`), `rev_before == <DEPLOYED_REV>`,
-   `rev_after == <ROLLBACK_REV>` (distinct from both earlier revs),
+   `rev_after == <BASE_REV>` (Node-RED's v2 `rev` is a content hash, so restoring
+   byte-equal pre-deploy flows reproduces the baseline rev; record it as
+   `<ROLLBACK_REV> == <BASE_REV>`),
    `approval.backend` (`none` for v1, `chit` with its `chit_request_id` for the Chit
    variant), and `health_watch.skipped: false` with no errors.
 3. **Byte-equality check:**
@@ -164,7 +166,7 @@ container (`test-integration/chit-cycle.test.ts`, `integration.yml`).
      `kubectl -n smart-home exec deploy/node-red -c node-red-mcp -- git -C "$SNAPSHOT_REPO_PATH" log --format='%h %s' -n 3`
      shows the pre-deploy and pre-rollback snapshot commits with caller/note/rev (and
      `chit_request_id` when Chit was used).
-4. Confirm `get_runtime_state` rev equals `<ROLLBACK_REV>` and the browser editor still
+4. Confirm `get_runtime_state` rev equals `<BASE_REV>` (`<ROLLBACK_REV>`) and the browser editor still
    loads with the existing human login.
 
 ## Evidence checklist for the issue #27 comment
@@ -178,7 +180,8 @@ Record all of the following on issue #27 (no secrets or credential values):
 - [ ] Authorization path: v1 `deploy`-tier token (`backend: none`) and, for the
       Chit-enabled re-run, the `chit_request_id` from both `draft_deploy` and the
       snapshot metadata.
-- [ ] Revs: `<BASE_REV>`, `<DEPLOYED_REV>`, `<ROLLBACK_REV>`.
+- [ ] Revs: `<BASE_REV>`, `<DEPLOYED_REV>`, `<ROLLBACK_REV>` (equals `<BASE_REV>` on a
+      byte-equal restore because `rev` is a content hash).
 - [ ] Health-watch result: `await_deploy` and `rollback` `health_watch` payloads and
       `get_debug` post-deploy check (no errors on touched nodes).
 - [ ] Credential spot-check: `<BROKER_ID>` still `connected` post-deploy/post-rollback,
