@@ -1,11 +1,11 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { NodeRedDeployExecutor, type DeployExecutorClient } from "../deploy/executor.js";
 import {
   approvalBackendFromEnv,
   awaitDeploy,
   DeployStateStore,
   draftDeploy,
-  UnconfiguredExecutor,
   type ApprovalBackend,
   type DeploymentType,
   type Executor,
@@ -13,6 +13,8 @@ import {
 import type { FlowSource } from "../draft/session.js";
 import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
+import { SnapshotStore } from "../snapshots/store.js";
+import { getSharedCommsClient, type CommsClientLike } from "./comms.js";
 import { clientFromEnv, invoke } from "./inspect.js";
 
 export interface DeployToolsOptions {
@@ -23,6 +25,16 @@ export interface DeployToolsOptions {
   stateStore?: DeployStateStore;
   backend?: ApprovalBackend;
   executor?: Executor;
+  /** Deploy-time Node-RED client for the default executor (tests); defaults to clientFromEnv(). */
+  deployClient?: DeployExecutorClient;
+  /** Snapshot store for the default executor; defaults to a lazily constructed SnapshotStore. */
+  snapshotStore?: SnapshotStore | (() => SnapshotStore);
+  /** /comms client for the post-deploy health watch; defaults to the shared comms client. */
+  comms?: CommsClientLike | (() => CommsClientLike);
+  /** Post-deploy /comms watch window in ms for the default executor; 0 disables the watch. */
+  healthWatchMs?: number;
+  healthPollIntervalMs?: number;
+  healthConnectTimeoutMs?: number;
   /** Protected tab ids; empty until #31 ships src/config/protected.ts. */
   protectedFlows?: () => Set<string>;
   now?: () => number;
@@ -84,7 +96,23 @@ export function registerDeployTools(
   const getFlowSource = (): FlowSource => options.client ?? clientFromEnv();
   const getStateStore = (): DeployStateStore => options.stateStore ?? getSharedStateStore();
   const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
-  const getExecutor = (): Executor => options.executor ?? new UnconfiguredExecutor();
+  const getExecutor = (): Executor => {
+    if (options.executor) return options.executor;
+    return new NodeRedDeployExecutor({
+      client: options.deployClient ?? clientFromEnv(),
+      snapshotStore: options.snapshotStore ?? (() => new SnapshotStore()),
+      comms: options.comms ?? (() => getSharedCommsClient()),
+      ...(options.healthWatchMs !== undefined ? { healthWatchMs: options.healthWatchMs } : {}),
+      ...(options.healthPollIntervalMs !== undefined
+        ? { healthPollIntervalMs: options.healthPollIntervalMs }
+        : {}),
+      ...(options.healthConnectTimeoutMs !== undefined
+        ? { healthConnectTimeoutMs: options.healthConnectTimeoutMs }
+        : {}),
+      ...(options.now !== undefined ? { now: options.now } : {}),
+      ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
+    });
+  };
   const protectedFlows = options.protectedFlows ?? NO_PROTECTED_TABS;
   const deps = () => ({
     draftStore: getDraftStore(),

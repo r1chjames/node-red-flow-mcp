@@ -187,3 +187,45 @@ describe("10k-event flood", () => {
     expect(events.some((e) => e.data.msg === oldestMsg)).toBe(false);
   });
 });
+
+describe("sequence cursor and snapshotSince", () => {
+  it("returns only events pushed after the cursor across per-category capacity eviction", () => {
+    const buffer = new CommsRingBuffer({ maxEntriesPerCategory: 2, maxTotalBytes: 100_000 });
+    for (let i = 0; i < 3; i++) buffer.push("debug", "debug/a", { i }, i);
+    expect(buffer.stats().categories.debug.entries).toBe(2);
+    const cursor = buffer.nextSeq();
+    expect(buffer.snapshotSince(cursor)).toEqual([]);
+
+    buffer.push("debug", "debug/a", { i: 3 }, 3);
+    buffer.push("status", "status/b", { ok: true }, 4);
+    const fresh = buffer.snapshotSince(cursor);
+    expect(fresh.map((e) => e.topic)).toEqual(["debug/a", "status/b"]);
+    expect(fresh.map((e) => e.data)).toEqual([{ i: 3 }, { ok: true }]);
+  });
+
+  it("returns only new events across total-bytes eviction and deep-clones them", () => {
+    const buffer = new CommsRingBuffer({ maxEntriesPerCategory: 500, maxTotalBytes: 400 });
+    for (let i = 0; i < 6; i++) buffer.push("debug", "debug/a", { msg: "x".repeat(80), i }, i);
+    expect(buffer.stats().dropped).toBeGreaterThan(0);
+    const cursor = buffer.nextSeq();
+    buffer.push("debug", "debug/a", { msg: "x".repeat(80), i: 99 }, 99);
+
+    const fresh = buffer.snapshotSince(cursor);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]?.data.i).toBe(99);
+    fresh[0]!.data.i = 123;
+    expect(buffer.snapshotSince(cursor)[0]?.data.i).toBe(99);
+  });
+
+  it("keeps cursors working across clear()", () => {
+    const buffer = new CommsRingBuffer();
+    buffer.push("debug", "debug/a", { i: 1 });
+    buffer.push("debug", "debug/a", { i: 2 });
+    const cursor = buffer.nextSeq();
+    buffer.clear();
+    expect(buffer.snapshot()).toEqual([]);
+    expect(buffer.snapshotSince(cursor)).toEqual([]);
+    buffer.push("debug", "debug/a", { i: 3 });
+    expect(buffer.snapshotSince(cursor).map((e) => e.data.i)).toEqual([3]);
+  });
+});
