@@ -462,6 +462,8 @@ export function registerDraftTools(
         const result = validateDraft(draft, {
           ...(schemaMap !== undefined ? { schemas: schemaMap } : {}),
           ...(baseFlows !== undefined ? { base_flows: baseFlows } : {}),
+          // Blast radius must report protected tabs (invariant 8); defaults to the #31 allowlist.
+          protectedFlows: protectedIds(),
         });
         return {
           draft_id: draft.draft_id,
