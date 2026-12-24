@@ -266,7 +266,11 @@ describe("draft_diff/draft_export/draft_rebase tools", () => {
     expect(valid.isError).toBe(false);
     expect(valid.json).toMatchObject({ ok: true, errors: [], deployment_type: "nodes" });
     expect(Array.isArray(valid.json.warnings)).toBe(true);
-    expect(valid.json.blast_radius).toMatchObject({ touched_tab_ids: ["tab_1"] });
+    expect(valid.json.blast_radius).toMatchObject({
+      touched_tab_ids: ["tab_1"],
+      protected_tabs: ["tab_1"],
+      protected_flow: true,
+    });
     expect(store.get(draftId, AUTHOR.client).seq).toBe(beforeSeq);
 
     await callTool(client, "draft_patch", {

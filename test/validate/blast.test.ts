@@ -34,6 +34,21 @@ describe("computeBlastRadius", () => {
     expect(blast.protected_flow).toBe(false);
   });
 
+  it("defaults protected tabs to the #31 env allowlist", () => {
+    const saved = process.env.NODE_RED_PROTECTED_FLOWS;
+    try {
+      process.env.NODE_RED_PROTECTED_FLOWS = "t1,Other";
+      const blast = computeBlastRadius(
+        makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+      );
+      expect(blast.protected_flow).toBe(true);
+      expect(blast.protected_tabs).toEqual(["t1"]);
+    } finally {
+      if (saved === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
+      else process.env.NODE_RED_PROTECTED_FLOWS = saved;
+    }
+  });
+
   it("reports flows scope for a touched tab", () => {
     const blast = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["t1"]));
     expect(blast.touched_tab_ids).toEqual(["t1"]);

@@ -1,4 +1,4 @@
-import { isProtectedFlowNode } from "../config/protected.js";
+import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type {
   BlastRadius,
@@ -61,9 +61,13 @@ function protectedValues(spec: ProtectedFlowSpec | undefined): Set<string> {
   return new Set(spec as Iterable<string>);
 }
 
-/** True for a tab/subflow flagged protected in Node-RED or listed in the #31 allowlist. */
+/**
+ * True for a tab/subflow flagged protected in Node-RED, or listed in the #31 allowlist
+ * (options.protectedFlows, or NODE_RED_PROTECTED_FLOWS / NODE_RED_PROTECTED_FLOWS_FILE).
+ */
 export function isProtectedTab(tab: NodeRedNode, options: ValidateOptions): boolean {
-  return isProtectedFlowNode(tab, protectedValues(options.protectedFlows));
+  const spec = options.protectedFlows ?? protectedFlowsFromEnv();
+  return isProtectedFlowNode(tab, protectedValues(spec));
 }
 
 function nodeSignature(node: NodeRedNode | undefined): string {
