@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { NodeRedDeployExecutor, type DeployExecutorClient } from "../deploy/executor.js";
 import {
   approvalBackendFromEnv,
@@ -35,16 +36,12 @@ export interface DeployToolsOptions {
   healthWatchMs?: number;
   healthPollIntervalMs?: number;
   healthConnectTimeoutMs?: number;
-  /** Protected tab ids; empty until #31 ships src/config/protected.ts. */
+  /** Protected tab ids; defaults to the #31 env/file allowlist. */
   protectedFlows?: () => Set<string>;
   now?: () => number;
   pollIntervalMs?: number;
   sleep?: (ms: number) => Promise<void>;
 }
-
-// shortcut: protected-flow allowlist is empty until #31 adds src/config/protected.ts;
-// upgrade by passing that config's ids as protectedFlows.
-const NO_PROTECTED_TABS = (): Set<string> => new Set<string>();
 
 let sharedStateStore: DeployStateStore | undefined;
 
@@ -113,7 +110,7 @@ export function registerDeployTools(
       ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
     });
   };
-  const protectedFlows = options.protectedFlows ?? NO_PROTECTED_TABS;
+  const protectedFlows = options.protectedFlows ?? (() => protectedFlowsFromEnv());
   const deps = () => ({
     draftStore: getDraftStore(),
     client: getFlowSource(),

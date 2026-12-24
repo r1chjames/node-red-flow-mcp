@@ -1,6 +1,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { CommsEvent } from "../comms/buffer.js";
+import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import type { DeployExecutorClient } from "../deploy/executor.js";
 import { prepareCommsWatch, type PreparedWatch } from "../deploy/health.js";
 import { rollbackFlows } from "../deploy/rollback.js";
@@ -22,7 +23,7 @@ export interface InjectToolsOptions {
   backend?: ApprovalBackend;
   /** /comms client for event capture / rollback health watch; defaults to the shared comms client. */
   comms?: CommsClientLike | (() => CommsClientLike);
-  /** Protected tab ids; empty until #31 ships src/config/protected.ts. */
+  /** Protected tab ids; defaults to the #31 env/file allowlist. */
   protectedFlows?: () => Set<string>;
   healthWatchMs?: number;
   healthPollIntervalMs?: number;
@@ -44,7 +45,6 @@ export interface InjectClient {
   inject(id: string, payload?: Record<string, unknown>): Promise<void>;
 }
 
-const NO_PROTECTED_TABS = (): Set<string> => new Set<string>();
 const DEFAULT_EVENT_WINDOW_MS = 250;
 const DEFAULT_EVENT_CONNECT_TIMEOUT_MS = 1_000;
 const MAX_CAPTURED_EVENTS = 50;
@@ -104,7 +104,7 @@ export function registerInjectTools(
   _context: ServerContext,
   options: InjectToolsOptions = {},
 ): void {
-  const protectedFlows = options.protectedFlows ?? NO_PROTECTED_TABS;
+  const protectedFlows = options.protectedFlows ?? (() => protectedFlowsFromEnv());
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const getClient = (): DeployExecutorClient & InjectClient => options.client ?? clientFromEnv();

@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 import { computeBlastRadius } from "../../src/validate/blast.js";
-import type { DraftInput } from "../../src/validate/types.js";
+import type { DraftInput, ValidateOptions } from "../../src/validate/types.js";
 
-function makeDraft(flows: NodeRedNode[], touched: string[] = []): DraftInput {
+function makeDraft(
+  flows: NodeRedNode[],
+  touched: string[] = [],
+  extra: Partial<ValidateOptions> = {},
+): DraftInput {
   return {
     flows,
     ops: [{ seq: 1, tool: "draft_patch", at: "2024-01-01T00:00:00.000Z", touched }],
+    ...extra,
   };
 }
 
@@ -85,7 +90,7 @@ describe("computeBlastRadius", () => {
       ],
       ["sf1"],
     );
-    const blast = computeBlastRadius(draft);
+    const blast = computeBlastRadius(draft, { protectedFlows: { labels: ["Hot Water"] } });
     expect(blast.restart_scope).toBe("flows");
     expect(blast.subflow_fanout).toHaveLength(1);
     const fanout = blast.subflow_fanout[0];
@@ -114,7 +119,7 @@ describe("computeBlastRadius", () => {
     expect(blast.subflow_fanout[0].instances.map((i) => i.id)).toEqual(["inst1"]);
   });
 
-  it("flags protected tabs via tab.protected, options.protectedFlows and the heating heuristic", () => {
+  it("flags protected tabs via tab.protected, options.protectedFlows and the allowlist", () => {
     const flows: NodeRedNode[] = [
       tab("t1", "Solar"),
       tab("t2", "Heating circuit"),
@@ -122,9 +127,11 @@ describe("computeBlastRadius", () => {
       { id: "n1", type: "function", z: "t1", func: "return msg;" },
       { id: "n2", type: "function", z: "t2", func: "return msg;" },
     ];
-    const heuristic = computeBlastRadius(makeDraft(flows, ["n1", "n2", "t3"]));
-    expect(heuristic.protected_flow).toBe(true);
-    expect(heuristic.protected_tabs.sort()).toEqual(["t2", "t3"]);
+    const allowlist = computeBlastRadius(makeDraft(flows, ["n1", "n2", "t3"]), {
+      protectedFlows: { labels: ["Heating circuit"] },
+    });
+    expect(allowlist.protected_flow).toBe(true);
+    expect(allowlist.protected_tabs.sort()).toEqual(["t2", "t3"]);
 
     const byOption = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["t1"]), {
       protectedFlows: { labels: ["Solar"] },
@@ -140,7 +147,10 @@ describe("computeBlastRadius", () => {
 
   it("flags a removed protected tab from base_flows as protected", () => {
     const base: NodeRedNode[] = [tab("heat", "Heating")];
-    const blast = computeBlastRadius(makeDraft([tab("t2", "Keep")]), { base_flows: base });
+    const blast = computeBlastRadius(makeDraft([tab("t2", "Keep")]), {
+      base_flows: base,
+      protectedFlows: { labels: ["Heating"] },
+    });
     expect(blast.touched_tab_ids).toEqual(["heat", "t2"]);
     expect(blast.protected_flow).toBe(true);
     expect(blast.protected_tabs).toEqual(["heat"]);

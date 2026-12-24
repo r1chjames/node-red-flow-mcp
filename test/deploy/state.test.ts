@@ -191,6 +191,7 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(deploy.status).toBe("pending");
     expect(deploy.chit_request_id).toBeUndefined();
     expect(deploy.protected_flow).toBe(false);
+    expect(deploy.preview.flows.every((flow) => flow.protected === false)).toBe(true);
     expect(deploy.preview.changed).toBe(true);
     expect(deploy.preview.totals.modified).toBe(1);
     expect(statSync(join(tmp, "deploys")).mode & 0o777).toBe(0o700);
@@ -239,18 +240,29 @@ describe("draftDeploy / awaitDeploy", () => {
     );
   });
 
-  it("passes the protected-flow flag through to state and result", async () => {
+  it("refuses protected flows with ERR_PROTECTED_FLOW when the chit backend is disabled", async () => {
     const draftId = beginDraft();
     const deps = makeDeps({ protectedFlows: () => new Set(["tab1"]) });
-    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "protected" }, deps);
-    expect(deploy.protected_flow).toBe(true);
-    const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
-    expect(persisted.protected_flow).toBe(true);
-    const awaited = await awaitDeploy(
-      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
-      deps,
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "protected change" }, deps),
+      "ERR_PROTECTED_FLOW",
     );
-    expect(awaited.protected_flow).toBe(true);
+    expect(error.details).toMatchObject({ draft_id: draftId, protected_tabs: ["tab1"], backend: "none" });
+    expect(readdirSync(join(tmp, "deploys"))).toHaveLength(0);
+    expect(executor.calls).toHaveLength(0);
+  });
+
+  it("fails closed when the allowlist grows while a deploy is pending", async () => {
+    const draftId = beginDraft();
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "pending" }, makeDeps());
+    const protectedDeps = makeDeps({ protectedFlows: () => new Set(["tab1"]) });
+    const error = await expectMcpRejection(
+      awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 }, protectedDeps),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({ deploy_id: deploy.deploy_id, protected_tabs: ["tab1"] });
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
   });
 
   it("executes an unchanged draft after re-verifying rev and binding hash", async () => {
@@ -387,6 +399,30 @@ describe("executor results and post-deploy errors", () => {
 });
 
 describe("chit backend", () => {
+  it("requires a protected-flow note flag and passes the flag through when flagged", async () => {
+    const draftId = beginDraft();
+    const { backend, calls } = chitBackendWith(() => ({
+      json: { request_id: "req-p", status: "pending" },
+    }));
+    const deps = makeDeps({ backend, protectedFlows: () => new Set(["tab1"]) });
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "adjust heating schedule" }, deps),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({ protected_tabs: ["tab1"], backend: "chit" });
+    expect(calls).toHaveLength(0);
+
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "protected: adjust heating schedule" },
+      deps,
+    );
+    expect(deploy.status).toBe("pending");
+    expect(deploy.protected_flow).toBe(true);
+    expect(deploy.preview.flows.find((flow) => flow.flow_id === "tab1")?.protected).toBe(true);
+    expect(calls).toHaveLength(1);
+    const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
+    expect(persisted.protected_flow).toBe(true);
+  });
   it("binds the hash and returns pending at the 25s timeout boundary", async () => {
     const draftId = beginDraft();
     const { backend, calls } = chitBackendWith((call) =>

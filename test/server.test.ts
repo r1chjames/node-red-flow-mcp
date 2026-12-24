@@ -7,8 +7,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { warnUnresolvedProtectedFlows } from "../src/config/protected.js";
 import { createMcpServer, startHttpServer } from "../src/server.js";
-
 describe("http server", () => {
   let http: Awaited<ReturnType<typeof startHttpServer>> | undefined;
   let tmp: string;
@@ -104,5 +104,26 @@ describe("http server", () => {
 
     await client.close();
     await server.close();
+  });
+});
+
+describe("protected-flow startup check", () => {
+  it("warns for a missing configured tab id at startup and never fails", async () => {
+    const warnings: string[] = [];
+    const warn = (message: string): void => {
+      warnings.push(message);
+    };
+    const client = {
+      getFlows: async () => ({ flows: [{ id: "tab_live", type: "tab", label: "Main" }] }),
+    };
+    const messages = await warnUnresolvedProtectedFlows({
+      env: { NODE_RED_PROTECTED_FLOWS: "tab_missing,tab_live" },
+      warn,
+      client,
+    });
+    expect(messages).toEqual([
+      'node-red-flow-mcp: configured protected flow "tab_missing" matches no live tab or subflow id/label; fix or remove it (NODE_RED_PROTECTED_FLOWS / NODE_RED_PROTECTED_FLOWS_FILE)',
+    ]);
+    expect(warnings).toEqual(messages);
   });
 });

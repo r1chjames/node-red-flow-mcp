@@ -72,6 +72,7 @@ async function connect(identity: ClientIdentity): Promise<{ client: Client; regi
       registerDraftTools(registrar, context, {
         client: fakeClient,
         store,
+        protectedFlows: () => new Set(["tab_1"]),
         schemas: {
           get: async (type) =>
             ["function", "debug", "mqtt-broker"].includes(type)
@@ -209,6 +210,20 @@ describe("draft_diff/draft_export/draft_rebase tools", () => {
     const afterFlows = after.json.flows as Array<{ added: string[]; modified: Array<{ id: string }> }>;
     expect(afterFlows[0]?.added).toEqual([]);
     expect(afterFlows[0]?.modified.map((node) => node.id)).toEqual(["n_fn"]);
+  });
+
+  it("marks protected tabs in draft_diff output from the allowlist", async () => {
+    const { client } = await connect(AUTHOR);
+    const started = await callTool(client, "draft_begin", { flow_ids: ["tab_1"] });
+    const draftId = String(started.json.draft_id);
+    await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "update_node", id: "n_fn", fields: { name: "Draft Calc" } }],
+    });
+    const diff = await callTool(client, "draft_diff", { draft_id: draftId });
+    expect(diff.isError).toBe(false);
+    const flows = diff.json.flows as Array<{ flow_id: string; protected: boolean }>;
+    expect(flows.find((flow) => flow.flow_id === "tab_1")?.protected).toBe(true);
   });
 
   it("lays out a draft, records replayable ops, and preserves layout across rebase", async () => {

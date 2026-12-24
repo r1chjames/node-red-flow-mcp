@@ -427,4 +427,84 @@ describe("deploy tool registration", () => {
     expect(awaited.json.code).toBe("ERR_APPROVAL_DENIED");
     expect(executor.count).toBe(0);
   });
+
+  it("refuses protected flows with ERR_PROTECTED_FLOW at every tier below admin, Chit off", async () => {
+    const draftId = beginDraft();
+    for (const identity of [DEPLOY_IDENTITY, { client: OWNER, tier: "admin" } as ClientIdentity]) {
+      const { client } = await connect(identity, baseOptions({ protectedFlows: () => new Set(["tab1"]) }));
+      const deploy = await callTool(client, "draft_deploy", {
+        draft_id: draftId,
+        note: "via tool",
+      });
+      expect(deploy.isError).toBe(true);
+      expect(deploy.json.code).toBe("ERR_PROTECTED_FLOW");
+      expect(deploy.json.details).toMatchObject({
+        draft_id: draftId,
+        protected_tabs: ["tab1"],
+        backend: "none",
+      });
+      expect(executor.count).toBe(0);
+    }
+    expect(flowCalls).toEqual(["getFlows", "getFlows"]);
+  });
+
+  it("requires a protected-flow note flag with the Chit backend enabled", async () => {
+    const draftId = beginDraft();
+    const backend = new ChitApprovalBackend(
+      new ChitGatewayClient({
+        baseUrl: "http://chit.test",
+        token: "chit-token",
+        fetch: fakeChitFetch("approved"),
+      }),
+    );
+    const { client } = await connect(
+      DEPLOY_IDENTITY,
+      baseOptions({ backend, protectedFlows: () => new Set(["tab1"]) }),
+    );
+
+    const unflagged = await callTool(client, "draft_deploy", {
+      draft_id: draftId,
+      note: "via tool",
+    });
+    expect(unflagged.isError).toBe(true);
+    expect(unflagged.json.code).toBe("ERR_PROTECTED_FLOW");
+    expect(unflagged.json.details).toMatchObject({
+      draft_id: draftId,
+      protected_tabs: ["tab1"],
+      backend: "chit",
+    });
+    expect(executor.count).toBe(0);
+
+    const flagged = await callTool(client, "draft_deploy", {
+      draft_id: draftId,
+      note: "protected: via tool",
+    });
+    expect(flagged.isError).toBe(false);
+    expect(flagged.json.status).toBe("pending");
+    expect(flagged.json.chit_request_id).toBe("req-1");
+    const preview = flagged.json.preview as { flows: Array<{ flow_id: string; protected: boolean }> };
+    expect(preview.flows.find((flow) => flow.flow_id === "tab1")?.protected).toBe(true);
+  });
+
+  it("fails closed when the allowlist grows while a deploy is pending", async () => {
+    const draftId = beginDraft();
+    const { client } = await connect(DEPLOY_IDENTITY, baseOptions());
+    const deploy = await callTool(client, "draft_deploy", {
+      draft_id: draftId,
+      note: "via tool",
+    });
+    expect(deploy.isError).toBe(false);
+    const deployId = String(deploy.json.deploy_id);
+
+    const grown = await connect(DEPLOY_IDENTITY, baseOptions({ protectedFlows: () => new Set(["tab1"]) }));
+    const awaited = await callTool(grown.client, "await_deploy", { deploy_id: deployId, timeout_s: 25 });
+    expect(awaited.isError).toBe(true);
+    expect(awaited.json.code).toBe("ERR_PROTECTED_FLOW");
+    expect(awaited.json.details).toMatchObject({
+      deploy_id: deployId,
+      protected_tabs: ["tab1"],
+      backend: "none",
+    });
+    expect(executor.count).toBe(0);
+  });
 });
