@@ -105,6 +105,10 @@ integration("read-only RED.hooks probe plugin", () => {
         deploymentType: "nodes",
       });
       applied = true;
+      // Node-RED's setFlows returns the new revision before start() registers the
+      // nodes; injecting immediately races getNode() and 404s (trace.test.ts waits
+      // the same 250ms for the same reason).
+      await new Promise((resolve) => setTimeout(resolve, 250));
       await client.inject(INJECT_ID);
 
       const fetchEvents = async (query: string): Promise<EventsResponse> => {
