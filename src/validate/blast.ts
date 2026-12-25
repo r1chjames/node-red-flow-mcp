@@ -133,6 +133,7 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
       directTabTouched = true;
       touchedTabIds.add(id);
     }
+    if (node.type === "subflow" && touched.has(id)) touchedSubflowDefs.add(id);
     const schema = lookup(node.type);
     if (isConfigNode(node, schema)) touchedConfig.value = true;
     if (node.z) {

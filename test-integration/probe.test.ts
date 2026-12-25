@@ -113,8 +113,14 @@ integration("read-only RED.hooks probe plugin", () => {
         try {
           await client.inject(INJECT_ID);
           injected = true;
-        } catch {
-          await new Promise((resolve) => setTimeout(resolve, 100));
+        } catch (error) {
+          // Node-RED may 404 while start() registers the nodes; anything else is
+          // a real failure and must surface, not be retried away.
+          if (/404|not found/i.test(String(error))) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          } else {
+            throw error;
+          }
         }
       }
       expect(injected).toBe(true);

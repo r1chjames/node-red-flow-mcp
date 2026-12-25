@@ -202,6 +202,18 @@ describe("computeBlastRadius", () => {
     expect(blast.protected_tabs).toContain("sf1");
   });
 
+  it("keeps a removed protected subflow definition out of the deploy", () => {
+    const blast = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["sf1", "inst1"]), {
+      base_flows: [
+        tab("t1", "Solar"),
+        { id: "sf1", type: "subflow", label: "Debounce", protected: true },
+        { id: "inst1", type: "subflow:sf1", z: "t1" },
+      ],
+    });
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toEqual(["sf1"]);
+  });
+
   it("reports a removed tab from base_flows in touched tabs with its base label", () => {
     const base: NodeRedNode[] = [tab("t1", "Old Tab"), tab("t2", "Keep")];
     const draft = makeDraft([tab("t2", "Keep")]);
