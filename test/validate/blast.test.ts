@@ -171,6 +171,37 @@ describe("computeBlastRadius", () => {
     expect(blast.protected_tabs).toEqual(["heat"]);
   });
 
+  it("keeps a tab protected when the draft renames or unflags its live protected definition", () => {
+    const base: NodeRedNode[] = [tab("heat", "Heating"), tab("t2", "Keep")];
+    const renamed = computeBlastRadius(makeDraft([tab("heat", "Solar"), tab("t2", "Keep")], ["heat"]), {
+      base_flows: base,
+      protectedFlows: { labels: ["Heating"] },
+    });
+    expect(renamed.protected_flow).toBe(true);
+    expect(renamed.protected_tabs).toEqual(["heat"]);
+
+    const unflagged = computeBlastRadius(
+      makeDraft([tab("heat", "Solar", { protected: false }), tab("t2", "Keep")], ["heat"]),
+      { base_flows: [tab("heat", "Solar", { protected: true }), tab("t2", "Keep")] },
+    );
+    expect(unflagged.protected_flow).toBe(true);
+    expect(unflagged.protected_tabs).toEqual(["heat"]);
+  });
+
+  it("flags a touched protected subflow definition whose instances are on unprotected tabs", () => {
+    const draft = makeDraft(
+      [
+        tab("t1", "Solar"),
+        { id: "sf1", type: "subflow", label: "Debounce", protected: true },
+        { id: "inst1", type: "subflow:sf1", z: "t1" },
+      ],
+      ["sf1"],
+    );
+    const blast = computeBlastRadius(draft);
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toContain("sf1");
+  });
+
   it("reports a removed tab from base_flows in touched tabs with its base label", () => {
     const base: NodeRedNode[] = [tab("t1", "Old Tab"), tab("t2", "Keep")];
     const draft = makeDraft([tab("t2", "Keep")]);

@@ -277,7 +277,14 @@ export function registerDraftTools(
         const protectedFlags = new Map(
           diff.flows.map((flow) => [
             flow.flow_id,
-            isProtectedFlowNode({ id: flow.flow_id, label: flow.label }, protectedIds()),
+            isProtectedFlowNode(
+              draft.flows.find((node) => node.id === flow.flow_id) ??
+                live.flows.find((node) => node.id === flow.flow_id) ?? {
+                  id: flow.flow_id,
+                  label: flow.label,
+                },
+              protectedIds(),
+            ),
           ]),
         );
         if (format === "mermaid") {

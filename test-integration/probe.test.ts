@@ -106,10 +106,18 @@ integration("read-only RED.hooks probe plugin", () => {
       });
       applied = true;
       // Node-RED's setFlows returns the new revision before start() registers the
-      // nodes; injecting immediately races getNode() and 404s (trace.test.ts waits
-      // the same 250ms for the same reason).
-      await new Promise((resolve) => setTimeout(resolve, 250));
-      await client.inject(INJECT_ID);
+      // nodes, so injecting too early races getNode() and 404s. Poll until the
+      // inject is accepted instead of sleeping a fixed amount.
+      let injected = false;
+      for (let attempt = 0; attempt < 50 && !injected; attempt += 1) {
+        try {
+          await client.inject(INJECT_ID);
+          injected = true;
+        } catch {
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      expect(injected).toBe(true);
 
       const fetchEvents = async (query: string): Promise<EventsResponse> => {
         const res = await fetch(`${BASE_URL}/mcp-probe/events${query}`, { headers: authHeaders });

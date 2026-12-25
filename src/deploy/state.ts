@@ -471,7 +471,11 @@ function buildPreview(draft: Draft, liveFlows: Draft["flows"], protectedIds: Set
       label: flow.label,
       type: flow.type,
       changed: flow.changed,
-      protected: isProtectedFlowNode({ id: flow.flow_id, label: flow.label }, protectedIds),
+      protected: isProtectedFlowNode(
+        draft.flows.find((node) => node.id === flow.flow_id) ??
+          liveFlows.find((node) => node.id === flow.flow_id) ?? { id: flow.flow_id, label: flow.label },
+        protectedIds,
+      ),
       lines: flow.lines,
       added: flow.added.map((node) => node.id),
       modified: flow.modified.map((node) => node.id),
@@ -706,14 +710,13 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
               { deploy_id: current.deploy_id, draft_id: draft.draft_id, errors: validation.errors },
             );
           }
-          if (
-            validation.blast_radius.protected_flow &&
-            !current.protected_flow &&
-            deps.backend.kind !== "chit"
-          ) {
+          if (validation.blast_radius.protected_flow && !current.protected_flow) {
+            const tabsLabel = validation.blast_radius.protected_tabs.join(", ");
             throw new McpError(
               "ERR_PROTECTED_FLOW",
-              `deploy ${current.deploy_id} now touches protected flow(s) [${validation.blast_radius.protected_tabs.join(", ")}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
+              deps.backend.kind === "chit"
+                ? `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}] that were not flagged at draft_deploy; submit a new draft_deploy whose note flags "protected" so Chit approval can be requested`
+                : `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
               {
                 deploy_id: current.deploy_id,
                 protected_tabs: validation.blast_radius.protected_tabs,

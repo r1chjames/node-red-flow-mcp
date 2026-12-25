@@ -68,6 +68,14 @@ describe("protected flows allowlist", () => {
 
     const malformed = tempFile("malformed.json", JSON.stringify({ ids: "tab_hot" }));
     expect(() => protectedFlows({ [PROTECTED_FLOWS_FILE_ENV]: malformed })).toThrow(/arrays of strings/);
+
+    const unknownKey = tempFile("unknown-key.json", JSON.stringify({ id: ["heat"] }));
+    expect(() => protectedFlows({ [PROTECTED_FLOWS_FILE_ENV]: unknownKey })).toThrow(/unknown key/);
+
+    const emptyObject = tempFile("empty-object.json", JSON.stringify({}));
+    expect(() => protectedFlows({ [PROTECTED_FLOWS_FILE_ENV]: emptyObject })).toThrow(
+      /must include an "ids" or "labels" array/,
+    );
   });
 
   it("matches nodes by id, label, name, and protected flag", () => {

@@ -21,6 +21,17 @@ function entriesFromValue(value: unknown, source: string): string[] {
   }
   if (typeof value === "object" && value !== null) {
     const record = value as { ids?: unknown; labels?: unknown };
+    const keys = Object.keys(record);
+    for (const key of keys) {
+      if (key !== "ids" && key !== "labels") {
+        throw new Error(
+          `node-red-flow-mcp: ${source} has unknown key "${key}"; expected only "ids" and/or "labels"`,
+        );
+      }
+    }
+    if (keys.length === 0) {
+      throw new Error(`node-red-flow-mcp: ${source} must include an "ids" or "labels" array`);
+    }
     for (const group of [record.ids, record.labels]) {
       if (group === undefined) continue;
       if (!Array.isArray(group)) {

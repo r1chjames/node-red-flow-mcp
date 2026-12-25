@@ -197,21 +197,31 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
   }
 
   const protectedTabIds = new Set<string>();
+  // Protected if either the draft or the live definition is: a draft rename or a
+  // cleared protected flag must not drop protection from a protected flow.
+  const isProtectedEither = (id: string): boolean => {
+    const draftNode = tabs.get(id) ?? subflowDefs.get(id);
+    const baseNode = baseById.get(id);
+    return Boolean(
+      (draftNode && isProtectedTab(draftNode, options)) || (baseNode && isProtectedTab(baseNode, options)),
+    );
+  };
   for (const id of touchedTabIds) {
-    const tab = tabs.get(id) ?? baseById.get(id);
-    if (tab && isProtectedTab(tab, options)) protectedTabIds.add(id);
+    if (isProtectedEither(id)) protectedTabIds.add(id);
+  }
+  for (const id of touchedSubflowDefs) {
+    if (isProtectedEither(id)) protectedTabIds.add(id);
   }
   // Fan-out tabs and removed base tabs count as protected even when untouched.
   for (const fanout of subflow_fanout) {
     for (const tab of fanout.tabs) {
-      const node = tabs.get(tab.id);
-      if (node && isProtectedTab(node, options)) protectedTabIds.add(node.id);
+      if (isProtectedEither(tab.id)) protectedTabIds.add(tab.id);
     }
   }
   for (const node of flows) {
     if (node.type !== "tab") continue;
     const isFanoutTab = subflow_fanout.some((f) => f.tabs.some((t) => t.id === node.id));
-    if (isFanoutTab && isProtectedTab(node, options)) protectedTabIds.add(node.id);
+    if (isFanoutTab && isProtectedEither(node.id)) protectedTabIds.add(node.id);
   }
   const protected_tabs = [...protectedTabIds].sort();
 

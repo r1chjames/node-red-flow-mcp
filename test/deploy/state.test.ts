@@ -423,6 +423,52 @@ describe("chit backend", () => {
     const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
     expect(persisted.protected_flow).toBe(true);
   });
+  it("fails closed when the allowlist grows during a pending Chit approval", async () => {
+    const draftId = beginDraft();
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "approved" } },
+    );
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "routine" },
+      makeDeps({ backend }),
+    );
+    expect(deploy.protected_flow).toBe(false);
+    const error = await expectMcpRejection(
+      awaitDeploy(
+        { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+        makeDeps({ backend, protectedFlows: () => new Set(["tab1"]) }),
+      ),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({
+      deploy_id: deploy.deploy_id,
+      protected_tabs: ["tab1"],
+      backend: "chit",
+    });
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
+  });
+
+  it("reports the node's protected flag in the preview without an allowlist entry", async () => {
+    const protectedFlows = baseFlows().map((node) =>
+      node.id === "tab1" ? { ...node, protected: true } : node,
+    );
+    live = { rev: BASE_REV, flows: protectedFlows };
+    const draftId = beginDraft(
+      protectedFlows.map((node) => (node.id === "n2" ? { ...node, name: "Changed Out" } : node)),
+    );
+    const { backend } = chitBackendWith(() => ({
+      json: { request_id: "req-p", status: "pending" },
+    }));
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "protected: preview flag" },
+      makeDeps({ backend }),
+    );
+    expect(deploy.preview.flows.find((flow) => flow.flow_id === "tab1")?.protected).toBe(true);
+  });
+
   it("binds the hash and returns pending at the 25s timeout boundary", async () => {
     const draftId = beginDraft();
     const { backend, calls } = chitBackendWith((call) =>

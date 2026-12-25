@@ -253,6 +253,34 @@ describe("draft_begin and draft_discard via tools", () => {
     expect(second.json.base_rev).toBe("rev-fixture-1");
   });
 
+  it("marks a tab with protected: true in draft_diff without an allowlist entry", async () => {
+    const flowsWithProtectedTab = fixture.flows.map((node) =>
+      node.id === "tab_hot_water" ? { ...node, protected: true } : node,
+    );
+    const { client } = await connect(AUTHOR_A, {
+      client: { getFlows: async () => ({ rev: fixture.rev, flows: flowsWithProtectedTab }) },
+      store,
+      schemas: {
+        get: async (type) =>
+          type === "debug"
+            ? { defaults: {}, credentials: [], inputs: 1, outputs: { dynamic: false, count: 0 } }
+            : undefined,
+      },
+    });
+    const started = await callTool(client, "draft_begin", { flow_ids: ["tab_hot_water"] });
+    const draftId = String(started.json.draft_id);
+    await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [{ op: "update_node", id: "n_hw_debug", fields: { name: "Renamed" } }],
+    });
+    const diff = await callTool(client, "draft_diff", { draft_id: draftId, format: "summary" });
+    expect(diff.isError).toBe(false);
+    const flow = (diff.json.flows as Array<Record<string, unknown>>).find(
+      (entry) => entry.flow_id === "tab_hot_water",
+    );
+    expect(flow?.protected).toBe(true);
+  });
+
   it("marks allowlist-protected tabs in draft_validate blast radius and draft_diff", async () => {
     const { client } = await connect(AUTHOR_A, {
       client: fakeFlowSource,
