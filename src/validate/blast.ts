@@ -1,3 +1,4 @@
+import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type {
   BlastRadius,
@@ -51,24 +52,22 @@ export function isStructuralNode(type: string): boolean {
   return type === "tab" || type === "subflow" || type === "group" || type === "comment";
 }
 
-/** Node-RED's default protected-flow heuristic; #31 injects the real allowlist. */
-// shortcut: label/id text match for heating / hot water; replace when #31 wires the allowlist.
-export function isProtectedTab(tab: NodeRedNode, options: ValidateOptions): boolean {
-  const id = tab.id;
-  const label = typeof tab.label === "string" ? tab.label : "";
-  if (tab.protected === true) return true;
-  const spec: ProtectedFlowSpec | undefined = options.protectedFlows;
-  if (spec) {
-    if (typeof spec === "object" && spec !== null && !(Symbol.iterator in spec)) {
-      const s = spec as { ids?: Iterable<string>; labels?: Iterable<string> };
-      if (s.ids && [...s.ids].includes(id)) return true;
-      if (s.labels && [...s.labels].includes(label)) return true;
-    } else if (Symbol.iterator in (spec as object)) {
-      const values = [...(spec as Iterable<string>)];
-      if (values.includes(id) || values.includes(label)) return true;
-    }
+function protectedValues(spec: ProtectedFlowSpec | undefined): Set<string> {
+  if (!spec) return new Set<string>();
+  if (typeof spec === "object" && spec !== null && !(Symbol.iterator in spec)) {
+    const s = spec as { ids?: Iterable<string>; labels?: Iterable<string> };
+    return new Set([...(s.ids ?? []), ...(s.labels ?? [])]);
   }
-  return /heating|hot[ _-]?water/i.test(label) || /heating|hot[ _-]?water/i.test(id);
+  return new Set(spec as Iterable<string>);
+}
+
+/**
+ * True for a tab/subflow flagged protected in Node-RED, or listed in the #31 allowlist
+ * (options.protectedFlows, or NODE_RED_PROTECTED_FLOWS / NODE_RED_PROTECTED_FLOWS_FILE).
+ */
+export function isProtectedTab(tab: NodeRedNode, options: ValidateOptions): boolean {
+  const spec = options.protectedFlows ?? protectedFlowsFromEnv();
+  return isProtectedFlowNode(tab, protectedValues(spec));
 }
 
 function nodeSignature(node: NodeRedNode | undefined): string {
@@ -134,6 +133,7 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
       directTabTouched = true;
       touchedTabIds.add(id);
     }
+    if (node.type === "subflow" && touched.has(id)) touchedSubflowDefs.add(id);
     const schema = lookup(node.type);
     if (isConfigNode(node, schema)) touchedConfig.value = true;
     if (node.z) {
@@ -198,21 +198,31 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
   }
 
   const protectedTabIds = new Set<string>();
+  // Protected if either the draft or the live definition is: a draft rename or a
+  // cleared protected flag must not drop protection from a protected flow.
+  const isProtectedEither = (id: string): boolean => {
+    const draftNode = tabs.get(id) ?? subflowDefs.get(id);
+    const baseNode = baseById.get(id);
+    return Boolean(
+      (draftNode && isProtectedTab(draftNode, options)) || (baseNode && isProtectedTab(baseNode, options)),
+    );
+  };
   for (const id of touchedTabIds) {
-    const tab = tabs.get(id) ?? baseById.get(id);
-    if (tab && isProtectedTab(tab, options)) protectedTabIds.add(id);
+    if (isProtectedEither(id)) protectedTabIds.add(id);
   }
+  for (const id of touchedSubflowDefs) {
+    if (isProtectedEither(id)) protectedTabIds.add(id);
+  }
+  // Fan-out tabs and removed base tabs count as protected even when untouched.
   for (const fanout of subflow_fanout) {
     for (const tab of fanout.tabs) {
-      const node = tabs.get(tab.id);
-      if (node && isProtectedTab(node, options)) protectedTabIds.add(node.id);
+      if (isProtectedEither(tab.id)) protectedTabIds.add(tab.id);
     }
   }
-  // Tabs that only appear via subflow fanout are still flagged in protected_flow.
   for (const node of flows) {
     if (node.type !== "tab") continue;
     const isFanoutTab = subflow_fanout.some((f) => f.tabs.some((t) => t.id === node.id));
-    if (isFanoutTab && isProtectedTab(node, options)) protectedTabIds.add(node.id);
+    if (isFanoutTab && isProtectedEither(node.id)) protectedTabIds.add(node.id);
   }
   const protected_tabs = [...protectedTabIds].sort();
 

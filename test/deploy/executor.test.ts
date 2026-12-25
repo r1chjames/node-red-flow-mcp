@@ -129,6 +129,7 @@ function makeDeploy(overrides: Partial<DeployState> = {}): DeployState {
     backend: "none",
     chit_request_id: "req-9",
     protected_flow: false,
+    protected_tabs: [],
     preview: {
       base_rev: BASE_REV,
       changed: true,

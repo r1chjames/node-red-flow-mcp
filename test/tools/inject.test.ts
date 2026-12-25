@@ -289,11 +289,11 @@ describe("inject tool registration", () => {
 });
 
 describe("trigger_inject", () => {
-  it("refuses a protected tab by protected flag, by label heuristic and by allowlist, with no inject POST", async () => {
+  it("refuses a protected tab by protected flag, by allowlist id and by allowlist label, with no inject POST", async () => {
     const state: FakeState = { flows: tabFlows(), rev: "rev-1", injectCalls: [], postCalls: 0 };
     const { client } = await connect(
       STAGE_IDENTITY,
-      baseOptions(state, { protectedFlows: () => new Set(["tab_allow"]) }),
+      baseOptions(state, { protectedFlows: () => new Set(["tab_allow", "Heating"]) }),
     );
 
     for (const id of ["inj_heating", "inj_flagged", "inj_allow"]) {
@@ -302,6 +302,18 @@ describe("trigger_inject", () => {
       expect(result.json.code).toBe("ERR_PROTECTED_FLOW");
     }
     expect(state.injectCalls).toHaveLength(0);
+  });
+
+  it("fires an unprotected inject node when the allowlist does not match it", async () => {
+    const state: FakeState = { flows: tabFlows(), rev: "rev-1", injectCalls: [], postCalls: 0 };
+    const { client } = await connect(
+      STAGE_IDENTITY,
+      baseOptions(state, { protectedFlows: () => new Set(["tab_allow", "Heating"]) }),
+    );
+
+    const result = await callTool(client, "trigger_inject", { id: "inj_safe" });
+    expect(result.isError).toBe(false);
+    expect(state.injectCalls).toEqual([{ id: "inj_safe", payload: undefined }]);
   });
 
   it("rejects a missing or non-inject node with a structured error and no inject POST", async () => {
@@ -335,7 +347,10 @@ describe("trigger_inject", () => {
       { id: "inst_safe", type: "subflow:sf_safe", z: "tab_safe_2", name: "Safe instance" },
     ];
     const state: FakeState = { flows, rev: "rev-1", injectCalls: [], postCalls: 0 };
-    const { client } = await connect(STAGE_IDENTITY, baseOptions(state));
+    const { client } = await connect(
+      STAGE_IDENTITY,
+      baseOptions(state, { protectedFlows: () => new Set(["Heating"]) }),
+    );
 
     const refused = await callTool(client, "trigger_inject", { id: "inj_sub" });
     expect(refused.isError).toBe(true);

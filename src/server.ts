@@ -8,6 +8,7 @@ import { z, type ZodRawShape } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
+import { warnUnresolvedProtectedFlows } from "./config/protected.js";
 import { registerAuthoringPrompts } from "./prompts/authoring.js";
 import { registerHygienePrompts } from "./prompts/hygiene.js";
 import { registerReadPrompts } from "./prompts/read.js";
@@ -296,6 +297,7 @@ export async function startHttpServer(
 ): Promise<Server> {
   const clients = loadClientsFromEnv();
   const audit = AuditLog.fromEnv();
+  startProtectedFlowsCheck();
   const http = createServer((req, res) => {
     handle(req, res, clients, audit, registerTools).catch((err: unknown) => {
       console.error("node-red-flow-mcp: request failed:", err);
@@ -320,6 +322,13 @@ export async function startHttpServer(
   });
 }
 
+/** Best-effort #31 startup check; warns on unmatched allowlist entries, never fails startup. */
+export function startProtectedFlowsCheck(): void {
+  void warnUnresolvedProtectedFlows().catch((error: unknown) => {
+    console.error("node-red-flow-mcp: protected-flow startup check failed:", error);
+  });
+}
+
 /** Stops the shared /comms client when stdio stdin ends or closes; idempotent cleanup. */
 export function watchStdinShutdown(
   stream: Pick<NodeJS.ReadableStream, "on" | "off"> = process.stdin,
@@ -340,6 +349,7 @@ export function watchStdinShutdown(
 
 export async function startStdio(registerTools?: RegisterTools): Promise<void> {
   const server = createMcpServer({ registerTools });
+  startProtectedFlowsCheck();
   const transport = new StdioServerTransport();
   // Release the shared /comms socket on transport close or stdin EOF (SDK transport
   // does not fire onclose for stdin end/close on its own).

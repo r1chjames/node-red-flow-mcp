@@ -21,6 +21,7 @@ import {
   type ChitGatewayClient,
   type ChitRequestStatus,
 } from "../chit/client.js";
+import { anyProtectedFlowNode } from "../config/protected.js";
 import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
 import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
@@ -37,6 +38,8 @@ export const MAX_AWAIT_TIMEOUT_S = 600;
 export const DEFAULT_POLL_INTERVAL_MS = 1000;
 
 const DEPLOY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+/** A protected-flow note must flag the change explicitly (invariant 8). */
+const PROTECTED_NOTE_FLAG = /\bprotected\b/i;
 const DEPLOY_STATUSES: readonly DeployStatus[] = ["pending", "executed", "failed", "denied", "expired"];
 const DEPLOYMENT_TYPES: readonly DeploymentType[] = ["nodes", "flows", "full", "reload"];
 const DEPLOY_APPROVAL_MODES: readonly ApprovalBackendKind[] = ["none", "chit"];
@@ -51,6 +54,7 @@ export interface DeployPreview {
     label: string;
     type: string;
     changed: boolean;
+    protected: boolean;
     lines: string[];
     added: string[];
     modified: string[];
@@ -83,6 +87,7 @@ export interface DeployState {
   backend: ApprovalBackendKind;
   chit_request_id?: string;
   protected_flow: boolean;
+  protected_tabs: string[];
   preview: DeployPreview;
   created_at: string;
   updated_at: string;
@@ -258,6 +263,9 @@ function isValidDeploy(value: unknown, expectedId: string): value is DeployState
     return false;
   }
   if (typeof value.protected_flow !== "boolean") return false;
+  if (!Array.isArray(value.protected_tabs) || !value.protected_tabs.every((id) => typeof id === "string")) {
+    return false;
+  }
   if (!isValidPreview(value.preview)) return false;
   if (!isValidDateString(value.created_at) || !isValidDateString(value.updated_at)) return false;
   if (!isOptionalString(value.note) || !isOptionalString(value.chit_request_id)) return false;
@@ -456,7 +464,7 @@ export interface AwaitDeployResult {
   reason?: string;
 }
 
-function buildPreview(draft: Draft, liveFlows: Draft["flows"]): DeployPreview {
+function buildPreview(draft: Draft, liveFlows: Draft["flows"], protectedIds: Set<string>): DeployPreview {
   const diff = computeDraftDiff(liveFlows, draft.flows, draft.base_rev);
   return {
     base_rev: diff.base_rev,
@@ -467,6 +475,14 @@ function buildPreview(draft: Draft, liveFlows: Draft["flows"]): DeployPreview {
       label: flow.label,
       type: flow.type,
       changed: flow.changed,
+      protected: anyProtectedFlowNode(
+        [
+          draft.flows.find((node) => node.id === flow.flow_id),
+          liveFlows.find((node) => node.id === flow.flow_id),
+          { id: flow.flow_id, label: flow.label },
+        ],
+        protectedIds,
+      ),
       lines: flow.lines,
       added: flow.added.map((node) => node.id),
       modified: flow.modified.map((node) => node.id),
@@ -540,7 +556,26 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
     );
   }
 
-  const preview = buildPreview(draft, live.flows);
+  const protectedTabs = validation.blast_radius.protected_tabs;
+  if (validation.blast_radius.protected_flow) {
+    const tabsLabel = protectedTabs.join(", ");
+    if (deps.backend.kind !== "chit") {
+      throw new McpError(
+        "ERR_PROTECTED_FLOW",
+        `draft ${draft.draft_id} touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none): edit the flow in the Node-RED editor, or enable Chit (DEPLOY_APPROVAL=chit)`,
+        { draft_id: draft.draft_id, protected_tabs: protectedTabs, backend: deps.backend.kind },
+      );
+    }
+    if (!PROTECTED_NOTE_FLAG.test(input.note)) {
+      throw new McpError(
+        "ERR_PROTECTED_FLOW",
+        `draft ${draft.draft_id} touches protected flow(s) [${tabsLabel}]; flag explicitly in note (include "protected" and the reason) so Chit approval can be requested`,
+        { draft_id: draft.draft_id, protected_tabs: protectedTabs, backend: deps.backend.kind },
+      );
+    }
+  }
+
+  const preview = buildPreview(draft, live.flows, protectedIds);
   const bindingHash = approvalBindingHash({
     diff: computeDraftDiff(live.flows, draft.flows, draft.base_rev),
     base_rev: draft.base_rev,
@@ -567,6 +602,7 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
     binding_hash: bindingHash,
     backend: deps.backend.kind,
     protected_flow: validation.blast_radius.protected_flow,
+    protected_tabs: validation.blast_radius.protected_tabs,
     preview,
     created_at: nowIso,
     updated_at: nowIso,
@@ -682,6 +718,24 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
               { deploy_id: current.deploy_id, draft_id: draft.draft_id, errors: validation.errors },
             );
           }
+          const previouslyProtected = new Set(current.protected_tabs);
+          const newlyProtected = validation.blast_radius.protected_tabs.filter(
+            (id) => !previouslyProtected.has(id),
+          );
+          if (validation.blast_radius.protected_flow && newlyProtected.length > 0) {
+            const tabsLabel = newlyProtected.join(", ");
+            throw new McpError(
+              "ERR_PROTECTED_FLOW",
+              deps.backend.kind === "chit"
+                ? `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}] that were not protected at draft_deploy; submit a new draft_deploy whose note flags "protected" so Chit approval can be requested`
+                : `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
+              {
+                deploy_id: current.deploy_id,
+                protected_tabs: newlyProtected,
+                backend: deps.backend.kind,
+              },
+            );
+          }
           const currentHash = approvalBindingHash({
             diff: computeDraftDiff(live.flows, draft.flows, current.base_rev),
             base_rev: current.base_rev,
@@ -715,6 +769,10 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
             ...(typeof details?.snapshot_id === "string" ? { snapshot_id: details.snapshot_id } : {}),
             ...(typeof details?.rev_after === "string" ? { rev_after: details.rev_after } : {}),
           };
+          if (error instanceof McpError && error.code === "ERR_PROTECTED_FLOW") {
+            deps.stateStore.save(next);
+            throw error;
+          }
           if (error instanceof McpError && error.code === "ERR_POST_DEPLOY_ERRORS") propagate = error;
         }
         deps.stateStore.save(next);
