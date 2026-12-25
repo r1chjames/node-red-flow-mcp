@@ -451,6 +451,50 @@ describe("chit backend", () => {
     expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
   });
 
+  it("refuses a pending deploy when the allowlist grows to cover another tab", async () => {
+    const flows: NodeRedNode[] = [
+      { id: "tab1", type: "tab", label: "Heating" },
+      { id: "tab2", type: "tab", label: "Hot Water" },
+      { id: "n1", type: "inject", z: "tab1", name: "Start", wires: [["n2"]] },
+      { id: "n2", type: "debug", z: "tab1", name: "Out", wires: [[]] },
+      { id: "n3", type: "debug", z: "tab2", name: "Out 2", wires: [[]] },
+    ];
+    live = { rev: BASE_REV, flows };
+    const draftId = beginDraft(
+      flows.map((node) =>
+        node.id === "n2"
+          ? { ...node, name: "Changed Out" }
+          : node.id === "n3"
+            ? { ...node, name: "Changed Out 2" }
+            : node,
+      ),
+    );
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "approved" } },
+    );
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "protected: adjust heating" },
+      makeDeps({ backend, protectedFlows: () => new Set(["tab1"]) }),
+    );
+    expect(deploy.protected_flow).toBe(true);
+    const error = await expectMcpRejection(
+      awaitDeploy(
+        { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+        makeDeps({ backend, protectedFlows: () => new Set(["tab1", "tab2"]) }),
+      ),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({
+      deploy_id: deploy.deploy_id,
+      protected_tabs: ["tab2"],
+      backend: "chit",
+    });
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
+  });
+
   it("reports the node's protected flag in the preview without an allowlist entry", async () => {
     const protectedFlows = baseFlows().map((node) =>
       node.id === "tab1" ? { ...node, protected: true } : node,

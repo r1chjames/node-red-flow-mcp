@@ -102,6 +102,14 @@ export function isProtectedFlowNode(node: ProtectedFlowNodeLike, allowlist: Set<
   return label !== "" && allowlist.has(label);
 }
 
+/** True when any of the draft/live definitions of a flow is protected (either side counts). */
+export function anyProtectedFlowNode(
+  nodes: Array<ProtectedFlowNodeLike | undefined>,
+  allowlist: Set<string>,
+): boolean {
+  return nodes.some((node) => node !== undefined && isProtectedFlowNode(node, allowlist));
+}
+
 export interface ProtectedFlowClient {
   getFlows(): Promise<{
     flows: Array<{ id: string; type: string; label?: unknown; name?: unknown }>;

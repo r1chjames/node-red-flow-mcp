@@ -21,7 +21,7 @@ import {
   type ChitGatewayClient,
   type ChitRequestStatus,
 } from "../chit/client.js";
-import { isProtectedFlowNode } from "../config/protected.js";
+import { anyProtectedFlowNode } from "../config/protected.js";
 import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
 import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
@@ -87,6 +87,7 @@ export interface DeployState {
   backend: ApprovalBackendKind;
   chit_request_id?: string;
   protected_flow: boolean;
+  protected_tabs: string[];
   preview: DeployPreview;
   created_at: string;
   updated_at: string;
@@ -262,6 +263,9 @@ function isValidDeploy(value: unknown, expectedId: string): value is DeployState
     return false;
   }
   if (typeof value.protected_flow !== "boolean") return false;
+  if (!Array.isArray(value.protected_tabs) || !value.protected_tabs.every((id) => typeof id === "string")) {
+    return false;
+  }
   if (!isValidPreview(value.preview)) return false;
   if (!isValidDateString(value.created_at) || !isValidDateString(value.updated_at)) return false;
   if (!isOptionalString(value.note) || !isOptionalString(value.chit_request_id)) return false;
@@ -471,9 +475,12 @@ function buildPreview(draft: Draft, liveFlows: Draft["flows"], protectedIds: Set
       label: flow.label,
       type: flow.type,
       changed: flow.changed,
-      protected: isProtectedFlowNode(
-        draft.flows.find((node) => node.id === flow.flow_id) ??
-          liveFlows.find((node) => node.id === flow.flow_id) ?? { id: flow.flow_id, label: flow.label },
+      protected: anyProtectedFlowNode(
+        [
+          draft.flows.find((node) => node.id === flow.flow_id),
+          liveFlows.find((node) => node.id === flow.flow_id),
+          { id: flow.flow_id, label: flow.label },
+        ],
         protectedIds,
       ),
       lines: flow.lines,
@@ -595,6 +602,7 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
     binding_hash: bindingHash,
     backend: deps.backend.kind,
     protected_flow: validation.blast_radius.protected_flow,
+    protected_tabs: validation.blast_radius.protected_tabs,
     preview,
     created_at: nowIso,
     updated_at: nowIso,
@@ -710,16 +718,20 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
               { deploy_id: current.deploy_id, draft_id: draft.draft_id, errors: validation.errors },
             );
           }
-          if (validation.blast_radius.protected_flow && !current.protected_flow) {
-            const tabsLabel = validation.blast_radius.protected_tabs.join(", ");
+          const previouslyProtected = new Set(current.protected_tabs);
+          const newlyProtected = validation.blast_radius.protected_tabs.filter(
+            (id) => !previouslyProtected.has(id),
+          );
+          if (validation.blast_radius.protected_flow && newlyProtected.length > 0) {
+            const tabsLabel = newlyProtected.join(", ");
             throw new McpError(
               "ERR_PROTECTED_FLOW",
               deps.backend.kind === "chit"
-                ? `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}] that were not flagged at draft_deploy; submit a new draft_deploy whose note flags "protected" so Chit approval can be requested`
+                ? `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}] that were not protected at draft_deploy; submit a new draft_deploy whose note flags "protected" so Chit approval can be requested`
                 : `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
               {
                 deploy_id: current.deploy_id,
-                protected_tabs: validation.blast_radius.protected_tabs,
+                protected_tabs: newlyProtected,
                 backend: deps.backend.kind,
               },
             );

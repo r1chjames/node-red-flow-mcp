@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
+import { anyProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import {
   buildDraftExport,
   computeDraftDiff,
@@ -277,12 +277,12 @@ export function registerDraftTools(
         const protectedFlags = new Map(
           diff.flows.map((flow) => [
             flow.flow_id,
-            isProtectedFlowNode(
-              draft.flows.find((node) => node.id === flow.flow_id) ??
-                live.flows.find((node) => node.id === flow.flow_id) ?? {
-                  id: flow.flow_id,
-                  label: flow.label,
-                },
+            anyProtectedFlowNode(
+              [
+                draft.flows.find((node) => node.id === flow.flow_id),
+                live.flows.find((node) => node.id === flow.flow_id),
+                { id: flow.flow_id, label: flow.label },
+              ],
               protectedIds(),
             ),
           ]),
