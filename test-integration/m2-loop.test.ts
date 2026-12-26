@@ -206,8 +206,15 @@ integration("M2 authoring loop against real Node-RED", () => {
         audit: new AuditLog(join(work, "audit.jsonl")),
         registry: new ToolRegistry(),
       };
-      registerDraftTools(registrar, context, { client, store });
-      registerInspectTools(registrar, context, { client });
+      registerDraftTools(registrar, context, {
+        client,
+        store,
+        protectedFlows: () => new Set([TAB_ID]),
+      });
+      registerInspectTools(registrar, context, {
+        client,
+        protectedTabs: () => new Set([TAB_ID]),
+      });
 
       const call = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
         const definition = tools.get(name);

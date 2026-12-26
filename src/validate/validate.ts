@@ -29,8 +29,8 @@ import type {
  *     explicit empty/blank credential objects are flagged.
  *   - `touched`: extra node ids to include in blast radius.
  *   - `protectedFlows`: ids/labels (or iterable of either) considered protected;
- *     combined with `tab.protected === true` and the heating / hot-water label
- *     heuristic (shortcut: #31 injects the real allowlist).
+ *     combined with `tab.protected === true`. The deploy/inject/diff callers
+ *     inject the #31 env/file allowlist.
  *   - `context_stores` / `multiple_context_stores`: context_store_unqualified is
  *     warned only when more than one store is configured.
  *

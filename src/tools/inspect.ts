@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { McpError, isMcpError } from "../errors.js";
 import { NodeRedClient, UpstreamError } from "../nodered/client.js";
 import type { NodeRedNode } from "../nodered/types.js";
@@ -8,14 +9,9 @@ import type { ServerContext, ToolRegistrar } from "../server.js";
 export interface InspectToolsOptions {
   /** Override the Admin API client (tests); defaults to NODERED_URL / NODERED_TOKEN. */
   client?: NodeRedClient;
-  /** Protected tab ids; empty until #31 ships src/config/protected.ts. */
+  /** Protected tab ids; defaults to the #31 env/file allowlist. */
   protectedTabs?: () => Set<string>;
 }
-
-// shortcut: protected-flow allowlist is empty until #31 adds src/config/protected.ts;
-// upgrade by passing that config's ids as protectedTabs.
-const NO_PROTECTED_TABS = (): Set<string> => new Set<string>();
-
 const DEFAULT_NODERED_URL = "http://127.0.0.1:1880";
 
 export function clientFromEnv(): NodeRedClient {
@@ -220,7 +216,7 @@ function flowHeader(flow: NodeRedNode, protectedIds: Set<string>): Record<string
     id: flow.id,
     label,
     disabled: isDisabled(flow),
-    protected: protectedIds.has(flow.id),
+    protected: isProtectedFlowNode(flow, protectedIds),
   };
 }
 
@@ -394,7 +390,7 @@ export function registerInspectTools(
     client ??= clientFromEnv();
     return client;
   };
-  const protectedTabs = options.protectedTabs ?? NO_PROTECTED_TABS;
+  const protectedTabs = options.protectedTabs ?? (() => protectedFlowsFromEnv());
 
   readTool(
     registrar,
@@ -413,7 +409,7 @@ export function registerInspectTools(
               typeof node.label === "string" ? node.label : typeof node.name === "string" ? node.name : id;
             const nodeCount = flows.filter((candidate) => flowOf(candidate) === id).length;
             const disabled = isDisabled(node);
-            const isProtected = protectedIds.has(id);
+            const isProtected = isProtectedFlowNode(node, protectedIds);
             return {
               id,
               label,

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { NodeRedClient } from "../src/nodered/client.js";
+import { NodeRedClient, UpstreamError } from "../src/nodered/client.js";
 import type { NodeRedNode } from "../src/nodered/types.js";
 
 // Runs only in integration.yml against the real Node-RED 5.0.10 container; skips locally without Docker.
@@ -105,7 +105,25 @@ integration("read-only RED.hooks probe plugin", () => {
         deploymentType: "nodes",
       });
       applied = true;
-      await client.inject(INJECT_ID);
+      // Node-RED's setFlows returns the new revision before start() registers the
+      // nodes, so injecting too early races getNode() and 404s. Poll until the
+      // inject is accepted instead of sleeping a fixed amount.
+      let injected = false;
+      for (let attempt = 0; attempt < 50 && !injected; attempt += 1) {
+        try {
+          await client.inject(INJECT_ID);
+          injected = true;
+        } catch (error) {
+          // Node-RED may 404 while start() registers the nodes; any other failure must surface.
+          const status = error instanceof UpstreamError ? error.status : undefined;
+          if (status === 404) {
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          } else {
+            throw error;
+          }
+        }
+      }
+      expect(injected).toBe(true);
 
       const fetchEvents = async (query: string): Promise<EventsResponse> => {
         const res = await fetch(`${BASE_URL}/mcp-probe/events${query}`, { headers: authHeaders });

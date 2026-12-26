@@ -1,5 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { anyProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import {
   buildDraftExport,
   computeDraftDiff,
@@ -27,6 +28,8 @@ export interface DraftToolsOptions {
   schemas?: PatchSchemaSource;
   /** Shared palette cache invalidated by admin install/remove; defaults to one tied to `client`. */
   cache?: PaletteCache;
+  /** Protected tab ids; defaults to the #31 env/file allowlist. */
+  protectedFlows?: () => Set<string>;
 }
 
 const refSchema = z.string().min(1).max(128).describe('symbolic ref alias such as "$solar_in"');
@@ -183,6 +186,7 @@ export function registerDraftTools(
 ): void {
   const getStore = (): DraftStore => options.store ?? getSharedDraftStore();
   const getClient = (): FlowSource => options.client ?? clientFromEnv();
+  const protectedIds = (): Set<string> => options.protectedFlows?.() ?? protectedFlowsFromEnv();
   let schemas = options.schemas;
   const getSchemas = (): PatchSchemaSource => {
     if (schemas) return schemas;
@@ -270,6 +274,19 @@ export function registerDraftTools(
         }
         const format = args.format ?? "summary";
         const diff = computeDraftDiff(live.flows, draft.flows, draft.base_rev);
+        const protectedFlags = new Map(
+          diff.flows.map((flow) => [
+            flow.flow_id,
+            anyProtectedFlowNode(
+              [
+                draft.flows.find((node) => node.id === flow.flow_id),
+                live.flows.find((node) => node.id === flow.flow_id),
+                { id: flow.flow_id, label: flow.label },
+              ],
+              protectedIds(),
+            ),
+          ]),
+        );
         if (format === "mermaid") {
           return {
             draft_id: draft.draft_id,
@@ -292,6 +309,7 @@ export function registerDraftTools(
               label: flow.label,
               type: flow.type,
               changed: flow.changed,
+              protected: protectedFlags.get(flow.flow_id) ?? false,
               lines: flow.lines,
               added: flow.added,
               modified: flow.modified,
@@ -310,6 +328,7 @@ export function registerDraftTools(
             label: flow.label,
             type: flow.type,
             changed: flow.changed,
+            protected: protectedFlags.get(flow.flow_id) ?? false,
             lines: flow.lines,
             added: flow.added.map((node) => node.id),
             modified: flow.modified.map((node) => ({
@@ -450,6 +469,8 @@ export function registerDraftTools(
         const result = validateDraft(draft, {
           ...(schemaMap !== undefined ? { schemas: schemaMap } : {}),
           ...(baseFlows !== undefined ? { base_flows: baseFlows } : {}),
+          // Blast radius must report protected tabs (invariant 8); defaults to the #31 allowlist.
+          protectedFlows: protectedIds(),
         });
         return {
           draft_id: draft.draft_id,

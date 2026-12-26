@@ -1,12 +1,17 @@
 import { describe, expect, it } from "vitest";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 import { computeBlastRadius } from "../../src/validate/blast.js";
-import type { DraftInput } from "../../src/validate/types.js";
+import type { DraftInput, ValidateOptions } from "../../src/validate/types.js";
 
-function makeDraft(flows: NodeRedNode[], touched: string[] = []): DraftInput {
+function makeDraft(
+  flows: NodeRedNode[],
+  touched: string[] = [],
+  extra: Partial<ValidateOptions> = {},
+): DraftInput {
   return {
     flows,
     ops: [{ seq: 1, tool: "draft_patch", at: "2024-01-01T00:00:00.000Z", touched }],
+    ...extra,
   };
 }
 
@@ -27,6 +32,21 @@ describe("computeBlastRadius", () => {
     expect(blast.touched_tab_labels).toEqual(["Solar"]);
     expect(blast.restart_scope).toBe("nodes");
     expect(blast.protected_flow).toBe(false);
+  });
+
+  it("defaults protected tabs to the #31 env allowlist", () => {
+    const saved = process.env.NODE_RED_PROTECTED_FLOWS;
+    try {
+      process.env.NODE_RED_PROTECTED_FLOWS = "t1,Other";
+      const blast = computeBlastRadius(
+        makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+      );
+      expect(blast.protected_flow).toBe(true);
+      expect(blast.protected_tabs).toEqual(["t1"]);
+    } finally {
+      if (saved === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
+      else process.env.NODE_RED_PROTECTED_FLOWS = saved;
+    }
   });
 
   it("reports flows scope for a touched tab", () => {
@@ -85,7 +105,7 @@ describe("computeBlastRadius", () => {
       ],
       ["sf1"],
     );
-    const blast = computeBlastRadius(draft);
+    const blast = computeBlastRadius(draft, { protectedFlows: { labels: ["Hot Water"] } });
     expect(blast.restart_scope).toBe("flows");
     expect(blast.subflow_fanout).toHaveLength(1);
     const fanout = blast.subflow_fanout[0];
@@ -114,7 +134,7 @@ describe("computeBlastRadius", () => {
     expect(blast.subflow_fanout[0].instances.map((i) => i.id)).toEqual(["inst1"]);
   });
 
-  it("flags protected tabs via tab.protected, options.protectedFlows and the heating heuristic", () => {
+  it("flags protected tabs via tab.protected, options.protectedFlows and the allowlist", () => {
     const flows: NodeRedNode[] = [
       tab("t1", "Solar"),
       tab("t2", "Heating circuit"),
@@ -122,9 +142,11 @@ describe("computeBlastRadius", () => {
       { id: "n1", type: "function", z: "t1", func: "return msg;" },
       { id: "n2", type: "function", z: "t2", func: "return msg;" },
     ];
-    const heuristic = computeBlastRadius(makeDraft(flows, ["n1", "n2", "t3"]));
-    expect(heuristic.protected_flow).toBe(true);
-    expect(heuristic.protected_tabs.sort()).toEqual(["t2", "t3"]);
+    const allowlist = computeBlastRadius(makeDraft(flows, ["n1", "n2", "t3"]), {
+      protectedFlows: { labels: ["Heating circuit"] },
+    });
+    expect(allowlist.protected_flow).toBe(true);
+    expect(allowlist.protected_tabs.sort()).toEqual(["t2", "t3"]);
 
     const byOption = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["t1"]), {
       protectedFlows: { labels: ["Solar"] },
@@ -140,10 +162,56 @@ describe("computeBlastRadius", () => {
 
   it("flags a removed protected tab from base_flows as protected", () => {
     const base: NodeRedNode[] = [tab("heat", "Heating")];
-    const blast = computeBlastRadius(makeDraft([tab("t2", "Keep")]), { base_flows: base });
+    const blast = computeBlastRadius(makeDraft([tab("t2", "Keep")]), {
+      base_flows: base,
+      protectedFlows: { labels: ["Heating"] },
+    });
     expect(blast.touched_tab_ids).toEqual(["heat", "t2"]);
     expect(blast.protected_flow).toBe(true);
     expect(blast.protected_tabs).toEqual(["heat"]);
+  });
+
+  it("keeps a tab protected when the draft renames or unflags its live protected definition", () => {
+    const base: NodeRedNode[] = [tab("heat", "Heating"), tab("t2", "Keep")];
+    const renamed = computeBlastRadius(makeDraft([tab("heat", "Solar"), tab("t2", "Keep")], ["heat"]), {
+      base_flows: base,
+      protectedFlows: { labels: ["Heating"] },
+    });
+    expect(renamed.protected_flow).toBe(true);
+    expect(renamed.protected_tabs).toEqual(["heat"]);
+
+    const unflagged = computeBlastRadius(
+      makeDraft([tab("heat", "Solar", { protected: false }), tab("t2", "Keep")], ["heat"]),
+      { base_flows: [tab("heat", "Solar", { protected: true }), tab("t2", "Keep")] },
+    );
+    expect(unflagged.protected_flow).toBe(true);
+    expect(unflagged.protected_tabs).toEqual(["heat"]);
+  });
+
+  it("flags a touched protected subflow definition whose instances are on unprotected tabs", () => {
+    const draft = makeDraft(
+      [
+        tab("t1", "Solar"),
+        { id: "sf1", type: "subflow", label: "Debounce", protected: true },
+        { id: "inst1", type: "subflow:sf1", z: "t1" },
+      ],
+      ["sf1"],
+    );
+    const blast = computeBlastRadius(draft);
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toContain("sf1");
+  });
+
+  it("keeps a removed protected subflow definition out of the deploy", () => {
+    const blast = computeBlastRadius(makeDraft([tab("t1", "Solar")], ["sf1", "inst1"]), {
+      base_flows: [
+        tab("t1", "Solar"),
+        { id: "sf1", type: "subflow", label: "Debounce", protected: true },
+        { id: "inst1", type: "subflow:sf1", z: "t1" },
+      ],
+    });
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toEqual(["sf1"]);
   });
 
   it("reports a removed tab from base_flows in touched tabs with its base label", () => {
