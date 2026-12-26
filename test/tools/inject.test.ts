@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -247,7 +247,7 @@ describe("inject tool registration", () => {
       properties: Record<string, unknown>;
       required?: string[];
     };
-    expect(Object.keys(rollbackSchema.properties)).toEqual(["snapshot_id"]);
+    expect(Object.keys(rollbackSchema.properties).sort()).toEqual(["note", "snapshot_id"]);
     expect(rollbackSchema.required).toBeUndefined();
   });
 
@@ -534,5 +534,45 @@ describe("rollback tool", () => {
     expect(state.postCalls).toBe(1);
     expect(state.postArgs?.deploymentType).toBe("flows");
     expect(store.listSnapshots()).toHaveLength(2);
+  });
+
+  it("refuses a protected rollback with ERR_PROTECTED_FLOW, POSTs nothing and records the refusal in the audit log", async () => {
+    const store = new SnapshotStore({ repoPath: snapshotRepo, now: () => now });
+    const target = store.commitSnapshot({
+      flows: tabFlows(),
+      metadata: {
+        caller: "deployer",
+        tier: "deploy",
+        note: "deploy",
+        diff_summary: "0 added, 0 modified, 0 removed",
+        deployment_type: "nodes",
+        rev_before: "rev-0",
+      },
+    });
+    const changed = tabFlows().map((node) => (node.id === "tab_safe" ? { ...node, label: "Changed" } : node));
+    const state: FakeState = { flows: changed, rev: "rev-1", injectCalls: [], postCalls: 0 };
+    const { client } = await connect(
+      DEPLOY_IDENTITY,
+      baseOptions(state, { snapshotStore: store, protectedFlows: () => new Set(["Safe"]) }),
+    );
+
+    const refused = await callTool(client, "rollback", {});
+    expect(refused.isError).toBe(true);
+    expect(refused.json.code).toBe("ERR_PROTECTED_FLOW");
+    expect(refused.json.details).toMatchObject({
+      restored_snapshot_id: target.id,
+      protected_tabs: ["tab_safe"],
+      backend: "none",
+    });
+    expect(state.postCalls).toBe(0);
+    expect(store.listSnapshots()).toHaveLength(1);
+
+    const entries = readFileSync(join(tmp, "audit.jsonl"), "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { tool: string; outcome: string; tier: string });
+    const recorded = entries.filter((entry) => entry.tool === "rollback");
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({ outcome: "ERR_PROTECTED_FLOW", tier: "deploy" });
   });
 });

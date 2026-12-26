@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 import { AuditLog } from "../src/audit.js";
 import { CommsClient, commsUrlFromBaseUrl } from "../src/comms/client.js";
 import { NodeRedDeployExecutor } from "../src/deploy/executor.js";
-import { DeployStateStore } from "../src/deploy/state.js";
+import { DeployStateStore, NoneApprovalBackend } from "../src/deploy/state.js";
 import { DraftStore } from "../src/draft/store.js";
 import { NodeRedClient } from "../src/nodered/client.js";
 import type { NodeRedNode } from "../src/nodered/types.js";
@@ -241,6 +241,70 @@ integration("rollback against real Node-RED", () => {
       }
       comms.stop();
       draftStore.close();
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses a protected rollback with ERR_PROTECTED_FLOW before approval or POST", async () => {
+    if (!TOKEN) throw new Error("NODE_RED_TOKEN is not set");
+    const work = mkdtempSync(join(tmpdir(), "rollback-protected-integration-"));
+    const repoPath = join(work, "snapshots");
+    initSnapshotRepo(repoPath);
+    const client = new NodeRedClient({ baseUrl: BASE_URL, token: TOKEN });
+    const snapshotStore = new SnapshotStore({ repoPath });
+    const tools = new Map<string, TieredToolDefinition>();
+    const registrar: ToolRegistrar = {
+      registerTool: (definition) => {
+        tools.set(definition.name, definition);
+      },
+    };
+    const context: ServerContext = {
+      identity: { client: "integration", tier: "deploy" },
+      audit: new AuditLog(join(work, "audit.jsonl")),
+      registry: new ToolRegistry(),
+    };
+    registerInjectTools(registrar, context, {
+      client,
+      snapshotStore,
+      backend: new NoneApprovalBackend(),
+      eventWindowMs: 0,
+      healthWatchMs: 0,
+      protectedFlows: () => new Set(["tab_integration"]),
+    });
+
+    try {
+      const live = await client.getFlows();
+      const drifted = live.flows.map((node) =>
+        node.id === "tab_integration" ? { ...node, label: "Integration (snapshot)" } : node,
+      );
+      snapshotStore.commitSnapshot({
+        flows: stripCredentialValues(drifted),
+        metadata: {
+          caller: "integration",
+          tier: "deploy",
+          note: "protected rollback target",
+          diff_summary: "0 added, 0 modified, 0 removed",
+          deployment_type: "flows",
+          rev_before: live.rev,
+          snapshot_kind: "deploy",
+        },
+      });
+
+      const definition = tools.get("rollback");
+      if (!definition) throw new Error("tool rollback is not registered");
+      const result = await definition.handler({}, context);
+      expect(result.isError).toBe(true);
+      expect(asRecord(parseResult(result), "rollback refusal")).toMatchObject({
+        code: "ERR_PROTECTED_FLOW",
+        details: {
+          restored_snapshot_id: expect.stringMatching(/^snap-/),
+          protected_tabs: ["tab_integration"],
+          backend: "none",
+        },
+      });
+      const after = await client.getFlows();
+      expect(after.rev).toBe(live.rev);
+    } finally {
       rmSync(work, { recursive: true, force: true });
     }
   });

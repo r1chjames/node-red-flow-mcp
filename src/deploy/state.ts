@@ -39,7 +39,7 @@ export const DEFAULT_POLL_INTERVAL_MS = 1000;
 
 const DEPLOY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 /** A protected-flow note must flag the change explicitly (invariant 8). */
-const PROTECTED_NOTE_FLAG = /\bprotected\b/i;
+export const PROTECTED_NOTE_FLAG = /\bprotected\b/i;
 const DEPLOY_STATUSES: readonly DeployStatus[] = ["pending", "executed", "failed", "denied", "expired"];
 const DEPLOYMENT_TYPES: readonly DeploymentType[] = ["nodes", "flows", "full", "reload"];
 const DEPLOY_APPROVAL_MODES: readonly ApprovalBackendKind[] = ["none", "chit"];

@@ -227,6 +227,14 @@ export function registerInjectTools(
         .min(1)
         .optional()
         .describe("snapshot id to restore; defaults to the latest deploy snapshot"),
+      note: z
+        .string()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe(
+          'caller note recorded with the approval; a rollback touching a protected flow must include "protected"',
+        ),
     },
     (args, context) =>
       invoke(async () =>
@@ -238,7 +246,9 @@ export function registerInjectTools(
               : (options.snapshotStore ?? new SnapshotStore()),
           backend: options.backend ?? approvalBackendFromEnv(),
           caller: context.identity.client,
+          protectedFlows,
           ...(args.snapshot_id !== undefined ? { snapshotId: args.snapshot_id } : {}),
+          ...(args.note !== undefined ? { note: args.note } : {}),
           comms: getCommsSource(),
           ...(options.healthWatchMs !== undefined ? { healthWatchMs: options.healthWatchMs } : {}),
           ...(options.healthPollIntervalMs !== undefined
