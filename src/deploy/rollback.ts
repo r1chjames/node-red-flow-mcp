@@ -4,9 +4,16 @@ import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type { SnapshotMetadata, SnapshotStore } from "../snapshots/store.js";
 import type { CommsClientLike } from "../tools/comms.js";
+import { computeBlastRadius } from "../validate/blast.js";
 import type { DeployExecutorClient } from "./executor.js";
 import { MAX_ERROR_PAYLOADS, prepareCommsWatch, watchCommsHealth, type PreparedWatch } from "./health.js";
-import type { ApprovalBackend, ApprovalRequest, ApprovalTicket, DeployHealthWatch } from "./state.js";
+import {
+  PROTECTED_NOTE_FLAG,
+  type ApprovalBackend,
+  type ApprovalRequest,
+  type ApprovalTicket,
+  type DeployHealthWatch,
+} from "./state.js";
 
 const DEFAULT_HEALTH_WATCH_MS = 30_000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
@@ -26,6 +33,10 @@ export interface RollbackOptions {
   healthConnectTimeoutMs?: number;
   approvalTimeoutMs?: number;
   pollIntervalMs?: number;
+  /** Protected tab ids/labels; defaults to none. */
+  protectedFlows?: () => Set<string>;
+  /** Caller note for the approval request; a protected rollback must flag "protected". */
+  note?: string;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -138,6 +149,36 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
 
   const target = selectTarget(store, options.snapshotId);
   const live = await client.getFlows();
+  const note = options.note ?? `rollback to ${target.metadata.id}`;
+  const protectedTabs = computeBlastRadius(
+    { flows: target.flows, ops: [] },
+    { base_flows: live.flows, protectedFlows: options.protectedFlows?.() ?? new Set<string>() },
+  ).protected_tabs;
+  if (protectedTabs.length > 0) {
+    const tabsLabel = protectedTabs.join(", ");
+    if (options.backend.kind !== "chit") {
+      throw new McpError(
+        "ERR_PROTECTED_FLOW",
+        `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none): edit the flow in the Node-RED editor, or enable Chit (DEPLOY_APPROVAL=chit)`,
+        {
+          restored_snapshot_id: target.metadata.id,
+          protected_tabs: protectedTabs,
+          backend: options.backend.kind,
+        },
+      );
+    }
+    if (!PROTECTED_NOTE_FLAG.test(note)) {
+      throw new McpError(
+        "ERR_PROTECTED_FLOW",
+        `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; flag explicitly in note (include "protected" and the reason) so Chit approval can be requested`,
+        {
+          restored_snapshot_id: target.metadata.id,
+          protected_tabs: protectedTabs,
+          backend: options.backend.kind,
+        },
+      );
+    }
+  }
   const plannedDiff = computeDraftDiff(live.flows, target.flows, live.rev);
   const request: ApprovalRequest = {
     deploy_id: `rollback-${target.metadata.id}`,
@@ -148,7 +189,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
     }),
     base_rev: live.rev,
     deployment_type: "flows",
-    note: `rollback to ${target.metadata.id}`,
+    note,
   };
   const ticket = await waitForApproval(options, options.backend, request, target.metadata.id);
 

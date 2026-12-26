@@ -418,6 +418,57 @@ describe("rollbackFlows", () => {
     expect(state.postCalls).toBe(0);
   });
 
+  it("refuses with ERR_PROTECTED_FLOW and POSTs nothing when the snapshot touches a protected flow and Chit is off", async () => {
+    const targetId = commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+
+    const error = await rejectsWithCode(
+      rollbackFlows(baseOptions(state, { protectedFlows: () => new Set(["tab1"]) })),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({
+      restored_snapshot_id: targetId,
+      protected_tabs: ["tab1"],
+      backend: "none",
+    });
+    expect(state.postCalls).toBe(0);
+    expect(state.runtimeCalls).toBe(0);
+    expect(store.listSnapshots()).toHaveLength(1);
+  });
+
+  it("requires a protected note flag with the Chit backend enabled and requests no approval without one", async () => {
+    commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const backend = new FakeApprovalBackend("approved");
+
+    const error = await rejectsWithCode(
+      rollbackFlows(baseOptions(state, { backend, protectedFlows: () => new Set(["Test Tab"]) })),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({ protected_tabs: ["tab1"], backend: "chit" });
+    expect(backend.requests).toHaveLength(0);
+    expect(state.postCalls).toBe(0);
+  });
+
+  it("executes a protected rollback through Chit approval when the note flags protected", async () => {
+    const targetId = commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const backend = new FakeApprovalBackend("approved");
+
+    const result = await rollbackFlows(
+      baseOptions(state, {
+        backend,
+        protectedFlows: () => new Set(["tab1"]),
+        note: "protected: restore heating after bad deploy",
+      }),
+    );
+    expect(result.restored_snapshot_id).toBe(targetId);
+    expect(result.approval).toMatchObject({ backend: "chit", status: "approved" });
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]?.note).toBe("protected: restore heating after bad deploy");
+    expect(state.postCalls).toBe(1);
+  });
+
   it("throws ERR_POST_DEPLOY_ERRORS with rollback details when post-restore runtime verification fails", async () => {
     commitDeploySnapshot();
     const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
