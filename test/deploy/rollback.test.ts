@@ -469,6 +469,47 @@ describe("rollbackFlows", () => {
     expect(state.postCalls).toBe(1);
   });
 
+  it("fails closed with ERR_PROTECTED_FLOW when the allowlist grows while approval is pending", async () => {
+    commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const allowlist = new Set<string>();
+    const backend = new FakeApprovalBackend("pending", ["approved"]);
+    const request = backend.requestApproval.bind(backend);
+    backend.requestApproval = async (approvalRequest) => {
+      allowlist.add("tab1");
+      return request(approvalRequest);
+    };
+
+    const error = await rejectsWithCode(
+      rollbackFlows(
+        baseOptions(state, {
+          backend,
+          protectedFlows: () => allowlist,
+          approvalTimeoutMs: 1000,
+        }),
+      ),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({ protected_tabs: ["tab1"], backend: "chit" });
+    expect(state.postCalls).toBe(0);
+    expect(store.listSnapshots()).toHaveLength(1);
+  });
+
+  it("does not treat a credential-only difference as touching a protected flow", async () => {
+    const credTarget = targetFlows().map((node) => (node.id === "cfg1" ? { ...node, z: "tab1" } : node));
+    commitDeploySnapshot(credTarget);
+    const credLive = credTarget.map((node) =>
+      node.id === "cfg1" ? { ...node, credentials: { password: "secret" } } : node,
+    );
+    const state: MockState = { live: { rev: "rev-1", flows: credLive }, postCalls: 0, runtimeCalls: 0 };
+
+    const result = await rollbackFlows(baseOptions(state, { protectedFlows: () => new Set(["tab1"]) }));
+    expect(result.rev_before).toBe("rev-1");
+    expect(state.postCalls).toBe(1);
+    const postedConfig = state.postArgs?.flows.find((node) => node.id === "cfg1");
+    expect(postedConfig).not.toHaveProperty("credentials");
+  });
+
   it("throws ERR_POST_DEPLOY_ERRORS with rollback details when post-restore runtime verification fails", async () => {
     commitDeploySnapshot();
     const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };

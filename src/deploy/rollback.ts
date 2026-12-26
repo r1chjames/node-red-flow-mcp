@@ -150,10 +150,17 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
   const target = selectTarget(store, options.snapshotId);
   const live = await client.getFlows();
   const note = options.note ?? `rollback to ${target.metadata.id}`;
-  const protectedTabs = computeBlastRadius(
-    { flows: target.flows, ops: [] },
-    { base_flows: live.flows, protectedFlows: options.protectedFlows?.() ?? new Set<string>() },
-  ).protected_tabs;
+  // Credentials are never posted back, so they must not count as a touched protected flow.
+  const restoreFlows = stripCredentialValues(target.flows);
+  const protectedTabsOf = (baseFlows: NodeRedNode[]): string[] =>
+    computeBlastRadius(
+      { flows: restoreFlows, ops: [] },
+      {
+        base_flows: stripCredentialValues(baseFlows),
+        protectedFlows: options.protectedFlows?.() ?? new Set<string>(),
+      },
+    ).protected_tabs;
+  const protectedTabs = protectedTabsOf(live.flows);
   if (protectedTabs.length > 0) {
     const tabsLabel = protectedTabs.join(", ");
     if (options.backend.kind !== "chit") {
@@ -210,6 +217,21 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
   const diff = computeDraftDiff(current.flows, target.flows, current.rev);
   const diffSummary = `${diff.totals.added} added, ${diff.totals.modified} modified, ${diff.totals.removed} removed`;
   const touched = touchedFromDiff(diff);
+  const newlyProtected = protectedTabsOf(current.flows).filter((id) => !protectedTabs.includes(id));
+  if (newlyProtected.length > 0) {
+    const tabsLabel = newlyProtected.join(", ");
+    throw new McpError(
+      "ERR_PROTECTED_FLOW",
+      options.backend.kind === "chit"
+        ? `rollback to ${target.metadata.id} now touches protected flow(s) [${tabsLabel}] that were not protected when approval was requested; submit a new rollback with a note flagging "protected" so Chit approval can be requested`
+        : `rollback to ${target.metadata.id} now touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
+      {
+        restored_snapshot_id: target.metadata.id,
+        protected_tabs: newlyProtected,
+        backend: options.backend.kind,
+      },
+    );
+  }
 
   const safety = store.commitSnapshot({
     flows: stripCredentialValues(current.flows),
@@ -235,7 +257,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
         );
 
   // Legacy/manual snapshots may still carry credentials; never send them to Node-RED.
-  const targetFlows = stripCredentialValues(target.flows);
+  const targetFlows = restoreFlows;
   let revAfter: string;
   try {
     const post = await client.postFlows({
