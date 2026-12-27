@@ -27,14 +27,15 @@ Reference material:
 
 Sidecar environment (matches `src/` exactly):
 
-| Variable           | Value in the chart                                                                  |
-| ------------------ | ----------------------------------------------------------------------------------- |
-| `MCP_TRANSPORT`    | `http`                                                                              |
-| `PORT`             | `3000`                                                                              |
-| `NODERED_URL`      | `http://127.0.0.1:1880`                                                             |
-| `NODERED_TOKEN`    | `secretKeyRef` `node-red-mcp` / `NODERED_TOKEN`                                     |
-| `MCP_CLIENTS_FILE` | `/etc/node-red-mcp-clients/clients.json`                                            |
-| `AUDIT_LOG_PATH`   | `/tmp/audit.jsonl` (pod-local; mount a writable volume if it must survive restarts) |
+| Variable                   | Value in the chart                                                                                                                                   |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_TRANSPORT`            | `http`                                                                                                                                               |
+| `PORT`                     | `3000`                                                                                                                                               |
+| `NODERED_URL`              | `http://127.0.0.1:1880`                                                                                                                              |
+| `NODERED_TOKEN`            | `secretKeyRef` `node-red-mcp` / `NODERED_TOKEN`                                                                                                      |
+| `MCP_CLIENTS_FILE`         | `/etc/node-red-mcp-clients/clients.json`                                                                                                             |
+| `AUDIT_LOG_PATH`           | `/tmp/audit.jsonl` (pod-local; mount a writable volume if it must survive restarts)                                                                  |
+| `NODE_RED_PROTECTED_FLOWS` | unset by default; set `sidecar.env.NODE_RED_PROTECTED_FLOWS` to a comma-separated list of protected tab/subflow **ids, labels or names** (issue #31) |
 
 ## 1. Create the secrets (placeholders only)
 
@@ -192,5 +193,15 @@ DNS). MCP is never exposed through the public Traefik IngressRoute.
 - Audit records go to `/tmp/audit.jsonl` in this chart (pod-local). For durable audit,
   mount a writable volume owned by uid `10001` at a different path and set
   `AUDIT_LOG_PATH` accordingly. Never log tokens or raw credential arguments.
+- Protected flows (issue #31): with no allowlist configured the sidecar fails closed —
+  `draft_deploy`, `rollback` and `trigger_inject` refuse with `ERR_PROTECTED_FLOW` for
+  every touched tab, because nothing can be proven unprotected. Set
+  `NODE_RED_PROTECTED_FLOWS` (comma-separated ids, labels or names, e.g.
+  `tab_heating,tab_hotwater,Heating`) so the sidecar knows which tabs are protected and
+  enforces the refusal only for them. For a longer allowlist use
+  `NODE_RED_PROTECTED_FLOWS_FILE` (a JSON array or `{"ids": [], "labels": []}`) mounted
+  from a ConfigMap; the file wins over the inline env value, and an unreadable or
+  malformed file fails closed. `deploy/` charts the inline env only; a file variant
+  needs its own ConfigMap volume added to the deployment template.
 - Do not copy credentials from the GitLab chart's `values.yaml` (for example the
   code-server password) into this repository, docs, issues, or PRs.

@@ -162,7 +162,7 @@ spec:
               cpu: 250m
               memory: 320Mi
         - name: node-red-mcp
-          image: "ghcr.io/r1chjames/node-red-flow-mcp:sha-4ece64b"
+          image: "ghcr.io/r1chjames/node-red-flow-mcp:sha-56c941b"
           imagePullPolicy: IfNotPresent
           env:
             - name: MCP_TRANSPORT
