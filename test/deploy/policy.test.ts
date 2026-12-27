@@ -214,55 +214,45 @@ describe("autoRollbackPolicyFromEnv", () => {
 
 describe("evaluateAutoRollback threshold trip per mode", () => {
   it("propose (default) trips at the threshold and offers rollback without executing", async () => {
-    const decision: AutoRollbackDecision = await evaluateAutoRollback(request(), config("propose"));
+    const req = request();
+    const decision: AutoRollbackDecision = await evaluateAutoRollback(req, config("propose"));
     expect(decision.mode).toBe("propose");
     expect(decision.tripped).toBe(true);
     expect(decision.result).toBeUndefined();
-    expect(decision.offer).toEqual({
-      tool: "rollback",
-      args: { snapshot_id: decision.offer?.args.snapshot_id },
-    });
+    expect(decision.offer).toEqual({ tool: "rollback", args: { snapshot_id: req.snapshotId } });
   });
 
   it("propose stays quiet below the threshold and still offers rollback", async () => {
-    const decision = await evaluateAutoRollback(request({}, 0), config("propose", 2));
+    const req = request({}, 0);
+    const decision = await evaluateAutoRollback(req, config("propose", 2));
     expect(decision.tripped).toBe(false);
     expect(decision.mode).toBe("propose");
     expect(decision.result).toBeUndefined();
-    expect(decision.offer).toEqual({
-      tool: "rollback",
-      args: { snapshot_id: decision.offer?.args.snapshot_id },
-    });
+    expect(decision.offer).toEqual({ tool: "rollback", args: { snapshot_id: req.snapshotId } });
   });
 
   it("off never rolls back even when the threshold trips", async () => {
-    const decision = await evaluateAutoRollback(request(), config("off"));
+    const req = request();
+    const decision = await evaluateAutoRollback(req, config("off"));
     expect(decision.mode).toBe("off");
     expect(decision.tripped).toBe(true);
     expect(decision.result).toBeUndefined();
-    expect(decision.offer).toEqual({
-      tool: "rollback",
-      args: { snapshot_id: decision.offer?.args.snapshot_id },
-    });
+    expect(decision.offer).toEqual({ tool: "rollback", args: { snapshot_id: req.snapshotId } });
   });
 
   it("off stays quiet below the threshold", async () => {
-    const decision = await evaluateAutoRollback(request({}, 0), config("off", 2));
+    const req = request({}, 0);
+    const decision = await evaluateAutoRollback(req, config("off", 2));
     expect(decision.tripped).toBe(false);
-    expect(decision.offer).toEqual({
-      tool: "rollback",
-      args: { snapshot_id: decision.offer?.args.snapshot_id },
-    });
+    expect(decision.offer).toEqual({ tool: "rollback", args: { snapshot_id: req.snapshotId } });
   });
 
   it("auto stays quiet below the threshold and never executes", async () => {
-    const decision = await evaluateAutoRollback(request({}, 0), config("auto", 2));
+    const req = request({}, 0);
+    const decision = await evaluateAutoRollback(req, config("auto", 2));
     expect(decision.tripped).toBe(false);
     expect(decision.result).toBeUndefined();
-    expect(decision.offer).toEqual({
-      tool: "rollback",
-      args: { snapshot_id: decision.offer?.args.snapshot_id },
-    });
+    expect(decision.offer).toEqual({ tool: "rollback", args: { snapshot_id: req.snapshotId } });
   });
 
   it("rejects a non-integer or sub-1 threshold with ERR_SCHEMA_VALIDATION", () => {
@@ -332,13 +322,10 @@ describe("evaluateAutoRollback auto mode never skips the snapshot-first path", (
   });
 
   it("propose never calls rollbackFlows even on a trip", async () => {
-    const decision = await evaluateAutoRollback(request(), config("propose"));
+    const req = request();
+    const decision = await evaluateAutoRollback(req, config("propose"));
     expect(decision.result).toBeUndefined();
-    expect(decision.offer).toEqual({
-      tool: "rollback",
-      args: { snapshot_id: decision.offer?.args.snapshot_id },
-    });
-    expect(typeof decision.offer?.args.snapshot_id).toBe("string");
+    expect(decision.offer).toEqual({ tool: "rollback", args: { snapshot_id: req.snapshotId } });
   });
 
   it("surfaces a protected-flow refusal from the snapshot-first path unchanged", async () => {
