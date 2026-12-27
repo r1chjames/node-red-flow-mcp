@@ -69,6 +69,10 @@ spec:
               value: "{{ .Values.secrets.clients.mountPath }}/{{ .Values.secrets.clients.key }}"
             - name: AUDIT_LOG_PATH
               value: {{ .Values.sidecar.env.AUDIT_LOG_PATH | quote }}
+            {{- if .Values.sidecar.env.NODE_RED_PROTECTED_FLOWS }}
+            - name: NODE_RED_PROTECTED_FLOWS
+              value: {{ .Values.sidecar.env.NODE_RED_PROTECTED_FLOWS | quote }}
+            {{- end }}
           ports:
             - name: mcp
               containerPort: {{ .Values.sidecar.port }}

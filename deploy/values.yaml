@@ -29,7 +29,7 @@ sidecar:
     repository: ghcr.io/r1chjames/node-red-flow-mcp
     # Pin the digest from the Image workflow job summary in production; a
     # published main tag is shown here as a safe non-secret default.
-    tag: "sha-4ece64b"
+    tag: "sha-56c941b"
   port: 3000
   resources:
     requests:
@@ -43,6 +43,10 @@ sidecar:
     # Pod-local audit log. Mount a writable volume (matching uid 10001) if the
     # audit trail must survive a pod restart.
     AUDIT_LOG_PATH: /tmp/audit.jsonl
+    # Protected-flow allowlist (issue #31). Comma-separated tab/subflow ids,
+    # labels or names; heating and hot water are protected in production.
+    # NODE_RED_PROTECTED_FLOWS_FILE wins over this inline value when set.
+    NODE_RED_PROTECTED_FLOWS: ""
 
 secrets:
   # Node-RED admin token, mounted into the sidecar container only.
