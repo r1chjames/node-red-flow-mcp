@@ -93,12 +93,18 @@ export function registerDeployTools(
   const getFlowSource = (): FlowSource => options.client ?? clientFromEnv();
   const getStateStore = (): DeployStateStore => options.stateStore ?? getSharedStateStore();
   const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
+  const protectedFlows = options.protectedFlows ?? (() => protectedFlowsFromEnv());
   const getExecutor = (): Executor => {
     if (options.executor) return options.executor;
+    // The wired auto-rollback restore (issue #75) must see the same protected-flow
+    // allowlist and approval backend as the deploy path (invariant 8); without them
+    // rollbackFlows resolves an empty allowlist and never refuses protected tabs.
     return new NodeRedDeployExecutor({
       client: options.deployClient ?? clientFromEnv(),
       snapshotStore: options.snapshotStore ?? (() => new SnapshotStore()),
       comms: options.comms ?? (() => getSharedCommsClient()),
+      backend: getBackend(),
+      protectedFlows,
       ...(options.healthWatchMs !== undefined ? { healthWatchMs: options.healthWatchMs } : {}),
       ...(options.healthPollIntervalMs !== undefined
         ? { healthPollIntervalMs: options.healthPollIntervalMs }
@@ -110,7 +116,6 @@ export function registerDeployTools(
       ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
     });
   };
-  const protectedFlows = options.protectedFlows ?? (() => protectedFlowsFromEnv());
   const deps = () => ({
     draftStore: getDraftStore(),
     client: getFlowSource(),

@@ -259,6 +259,8 @@ export class NodeRedDeployExecutor implements Executor {
     revAfter: string;
     errorCount: number;
   }): Promise<void> {
+    // Reset per spike: a later non-executing policy must not attach a stale restore.
+    this.autoRollbackResult = undefined;
     const config = this.autoRollbackConfig ?? autoRollbackPolicyFromEnv();
     const store =
       typeof this.snapshotStoreSource === "function" ? this.snapshotStoreSource() : this.snapshotStoreSource;
