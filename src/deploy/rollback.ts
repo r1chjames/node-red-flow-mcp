@@ -307,7 +307,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
           pollIntervalMs: options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS,
           now,
           sleep,
-          onError: (hits) =>
+          onError: async (hits) =>
             new McpError(
               "ERR_POST_DEPLOY_ERRORS",
               `rollback to ${target.metadata.id} applied but post-restore health watch saw ${hits.length} error event(s) on touched nodes`,

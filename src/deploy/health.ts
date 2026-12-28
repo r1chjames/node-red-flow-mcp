@@ -105,7 +105,7 @@ export async function watchCommsHealth(args: {
   pollIntervalMs?: number;
   now: () => number;
   sleep: (ms: number) => Promise<void>;
-  onError: (hits: CommsEvent[]) => McpError;
+  onError: (hits: CommsEvent[]) => Promise<McpError>;
 }): Promise<DeployHealthWatch> {
   const pollIntervalMs = args.pollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
   const startedAt = args.now();
@@ -113,7 +113,7 @@ export async function watchCommsHealth(args: {
 
   for (;;) {
     const hits = matchingEvents(args.comms.buffer.snapshotSince(args.cursor), args.touched);
-    if (hits.length >= 1) throw args.onError(hits);
+    if (hits.length >= 1) throw await args.onError(hits);
     const current = args.now();
     if (current >= deadline) break;
     const waitMs = Math.max(1, Math.min(pollIntervalMs, deadline - current));

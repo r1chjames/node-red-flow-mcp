@@ -43,7 +43,7 @@ export interface McpErrorDetails {
 export class McpError extends Error {
   readonly code: ErrorCode;
   readonly recovery: string;
-  readonly details?: McpErrorDetails;
+  details?: McpErrorDetails;
 
   constructor(code: ErrorCode, message: string, details?: McpErrorDetails) {
     super(message);
@@ -51,6 +51,12 @@ export class McpError extends Error {
     this.code = code;
     this.recovery = ERROR_RECOVERY[code];
     this.details = details;
+  }
+
+  /** Attach extra details (e.g. an executed auto-rollback result) to a raised error. */
+  attachDetails(extra: McpErrorDetails): McpError {
+    this.details = { ...this.details, ...extra };
+    return this;
   }
 
   toJSON(): { code: ErrorCode; message: string; recovery: string; details?: McpErrorDetails } {

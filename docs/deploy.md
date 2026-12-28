@@ -206,14 +206,16 @@ DNS). MCP is never exposed through the public Traefik IngressRoute.
 - Do not copy credentials from the GitLab chart's `values.yaml` (for example the
   code-server password) into this repository, docs, issues, or PRs.
 - Auto-rollback policy (issue #32): `AUTO_ROLLBACK` (`off|propose|auto`, default
-  `propose`) and `AUTO_ROLLBACK_THRESHOLD` (integer >= 1, default 1) will gate what
+  `propose`) and `AUTO_ROLLBACK_THRESHOLD` (integer >= 1, default 1) gate what
   happens when the post-deploy health watch raises `ERR_POST_DEPLOY_ERRORS` on touched
   nodes. `off` never rolls back; `propose` keeps the deploy snapshot id and re-offers the
   one-call `rollback(snapshot_id)` without executing; `auto` executes `rollbackFlows`,
   which still snapshots the current live flows first (invariant 4) and refuses protected
-  flows unless the note flags "protected". The policy lives in `src/deploy/policy.ts`;
-  wiring it into the deploy state machine is tracked as a follow-up (issue #75), so the
-  env vars are not yet consulted by the running server.
+  flows unless the note flags "protected". The policy lives in `src/deploy/policy.ts` and
+  is consulted by the deploy executor (`src/deploy/executor.ts`, issue #75) on both
+  `ERR_POST_DEPLOY_ERRORS` paths: runtime verification failure and health-watch error
+  spike. The executed restore result (auto mode) is attached to the raised error's
+  details as `auto_rollback`.
   **Blast-radius caveat for physical hardware:** the restore is a wholesale `flows`
   deploy of the pre-deploy snapshot, so it reverts _unrelated_ nodes sharing a touched
   tab — heating or hot water devices on the same tab as a failing node are reverted too,

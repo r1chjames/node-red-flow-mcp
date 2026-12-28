@@ -6,6 +6,8 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import type { CommsState } from "../../src/comms/client.js";
 import { NodeRedDeployExecutor, type DeployExecutorClient } from "../../src/deploy/executor.js";
+import type { AutoRollbackPolicyConfig } from "../../src/deploy/policy.js";
+import { NoneApprovalBackend, type ApprovalBackend, type ApprovalTicket } from "../../src/deploy/state.js";
 import type { DeployHealthWatch, DeployState } from "../../src/deploy/state.js";
 import type { Draft } from "../../src/draft/types.js";
 import { McpError } from "../../src/errors.js";
@@ -110,7 +112,12 @@ function makeMockClient(state: MockState, store: SnapshotStore | undefined): Dep
     },
     async getRuntimeState(): Promise<RuntimeStateResponse> {
       state.runtimeCalls += 1;
-      if (state.runtimeError !== undefined) throw state.runtimeError;
+      // One-shot: the deploy's own verification fails; a later restore verification succeeds.
+      if (state.runtimeError !== undefined) {
+        const error = state.runtimeError;
+        state.runtimeError = undefined;
+        throw error;
+      }
       return { state: "start" };
     },
   };
@@ -560,5 +567,257 @@ describe("NodeRedDeployExecutor", () => {
     const watch = result.health_watch as DeployHealthWatch;
     expect(watch.skipped).toBe(true);
     expect(typeof watch.reason).toBe("string");
+  });
+});
+
+class AutoRollbackNoopBackend implements ApprovalBackend {
+  readonly kind = "none" as const;
+
+  async requestApproval(): Promise<ApprovalTicket> {
+    return { status: "approved" };
+  }
+
+  async pollApproval(): Promise<ApprovalTicket> {
+    return { status: "approved" };
+  }
+}
+
+describe("NodeRedDeployExecutor auto-rollback wiring (issue #75)", () => {
+  /** Commits a real deploy-kind snapshot so auto mode can restore it. */
+  function commitDeploySnapshot(): string {
+    return store.commitSnapshot({
+      flows: baseFlows(),
+      metadata: {
+        caller: OWNER,
+        tier: "deploy",
+        note: "deploy 1",
+        diff_summary: "0 added, 0 modified, 0 removed",
+        deployment_type: "nodes",
+        rev_before: BASE_REV,
+        snapshot_kind: "deploy",
+      },
+    }).id;
+  }
+
+  it("propose (default) keeps the runtime-failure error and the rollback offer unchanged", async () => {
+    commitDeploySnapshot();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      runtimeError: new Error("GET /flows/state failed"),
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      backend: new NoneApprovalBackend(),
+      healthWatchMs: 0,
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    const snapshotId = store.listSnapshots()[0]?.id;
+    expect(error.details).toMatchObject({
+      deploy_id: "deploy-1",
+      snapshot_id: snapshotId,
+      rev_before: BASE_REV,
+      rev_after: NEXT_REV,
+      rollback: { tool: "rollback", args: { snapshot_id: snapshotId } },
+    });
+    expect(error.details?.auto_rollback).toBeUndefined();
+    expect(state.postCalls).toBe(1);
+    expect(state.runtimeCalls).toBe(1);
+  });
+
+  it("auto + tripped executes rollbackFlows snapshot-first before the error propagates", async () => {
+    const targetId = commitDeploySnapshot();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      runtimeError: new Error("GET /flows/state failed"),
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      backend: new AutoRollbackNoopBackend(),
+      autoRollback: { mode: "auto", threshold: 1 } as AutoRollbackPolicyConfig,
+      healthWatchMs: 0,
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    // The deploy's own pre-deploy snapshot (invariant 4); offer and auto_rollback point at it.
+    const deploySnapshotId = error.details?.snapshot_id as string;
+    expect(store.readSnapshot(deploySnapshotId).metadata).toMatchObject({
+      note: "deploy it",
+      rev_before: BASE_REV,
+    });
+    expect(error.details).toMatchObject({
+      deploy_id: "deploy-1",
+      snapshot_id: deploySnapshotId,
+      rev_before: BASE_REV,
+      rev_after: NEXT_REV,
+      rollback: { tool: "rollback", args: { snapshot_id: deploySnapshotId } },
+    });
+    const restored = error.details?.auto_rollback as { restored_snapshot_id: string; snapshot_id: string };
+    expect(restored.restored_snapshot_id).toBe(deploySnapshotId);
+    expect(deploySnapshotId).not.toBe(targetId);
+    expect(restored.snapshot_id).not.toBe(deploySnapshotId);
+    expect(state.postCalls).toBe(2);
+    expect(state.runtimeCalls).toBe(2);
+    expect(state.postArgs?.deploymentType).toBe("flows");
+    expect(state.postArgs?.flows).toEqual(baseFlows());
+  });
+
+  it("auto stays quiet below the threshold and never executes", async () => {
+    commitDeploySnapshot();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      runtimeError: new Error("GET /flows/state failed"),
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      backend: new AutoRollbackNoopBackend(),
+      autoRollback: { mode: "auto", threshold: 2 } as AutoRollbackPolicyConfig,
+      healthWatchMs: 0,
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    expect(error.details?.auto_rollback).toBeUndefined();
+    expect(state.postCalls).toBe(1);
+    expect(state.runtimeCalls).toBe(1);
+  });
+
+  it("off never rolls back even when the threshold trips", async () => {
+    commitDeploySnapshot();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      runtimeError: new Error("GET /flows/state failed"),
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      backend: new AutoRollbackNoopBackend(),
+      autoRollback: { mode: "off", threshold: 1 } as AutoRollbackPolicyConfig,
+      healthWatchMs: 0,
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    expect(error.details?.auto_rollback).toBeUndefined();
+    expect(state.postCalls).toBe(1);
+    expect(state.runtimeCalls).toBe(1);
+  });
+
+  it("auto + tripped on the health-watch spike executes rollbackFlows snapshot-first", async () => {
+    const targetId = commitDeploySnapshot();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const comms = new FakeComms();
+    let now = 0;
+    let slept = 0;
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      comms,
+      backend: new AutoRollbackNoopBackend(),
+      autoRollback: { mode: "auto", threshold: 1 } as AutoRollbackPolicyConfig,
+      healthWatchMs: 100,
+      healthPollIntervalMs: 10,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+        slept += 1;
+        if (slept === 1) {
+          comms.buffer.push("debug", "debug/n2", { level: 40, msg: "boom" }, now);
+        }
+      },
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    // The deploy's own pre-deploy snapshot (invariant 4); offer and auto_rollback point at it.
+    const deploySnapshotId = error.details?.snapshot_id as string;
+    expect(store.readSnapshot(deploySnapshotId).metadata).toMatchObject({
+      note: "deploy it",
+      rev_before: BASE_REV,
+    });
+    expect(error.details).toMatchObject({
+      deploy_id: "deploy-1",
+      snapshot_id: deploySnapshotId,
+      rev_before: BASE_REV,
+      rev_after: NEXT_REV,
+      rollback: { tool: "rollback", args: { snapshot_id: deploySnapshotId } },
+    });
+    const restored = error.details?.auto_rollback as { restored_snapshot_id: string; snapshot_id: string };
+    expect(restored.restored_snapshot_id).toBe(deploySnapshotId);
+    expect(deploySnapshotId).not.toBe(targetId);
+    expect(restored.snapshot_id).not.toBe(deploySnapshotId);
+    expect(state.postCalls).toBe(2);
+    expect(state.postArgs?.deploymentType).toBe("flows");
+    expect(state.postArgs?.flows).toEqual(baseFlows());
+  });
+
+  it("propose keeps the health-watch spike error and the rollback offer unchanged", async () => {
+    commitDeploySnapshot();
+    const state: MockState = {
+      live: { rev: BASE_REV, flows: baseFlows() },
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const comms = new FakeComms();
+    let now = 0;
+    let slept = 0;
+    const executor = new NodeRedDeployExecutor({
+      client: makeMockClient(state, store),
+      snapshotStore: store,
+      comms,
+      backend: new NoneApprovalBackend(),
+      healthWatchMs: 100,
+      healthPollIntervalMs: 10,
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+        slept += 1;
+        if (slept === 1) {
+          comms.buffer.push("debug", "debug/n2", { level: 40, msg: "boom" }, now);
+        }
+      },
+    });
+
+    const error = await rejectsWithCode(
+      executor.execute({ deploy: makeDeploy(), draft: makeDraft() }),
+      "ERR_POST_DEPLOY_ERRORS",
+    );
+    const snapshotId = store.listSnapshots()[0]?.id;
+    expect(error.details).toMatchObject({
+      deploy_id: "deploy-1",
+      snapshot_id: snapshotId,
+      rev_before: BASE_REV,
+      rev_after: NEXT_REV,
+      rollback: { tool: "rollback", args: { snapshot_id: snapshotId } },
+    });
+    expect(error.details?.auto_rollback).toBeUndefined();
+    expect(state.postCalls).toBe(1);
   });
 });
