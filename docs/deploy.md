@@ -205,3 +205,18 @@ DNS). MCP is never exposed through the public Traefik IngressRoute.
   needs its own ConfigMap volume added to the deployment template.
 - Do not copy credentials from the GitLab chart's `values.yaml` (for example the
   code-server password) into this repository, docs, issues, or PRs.
+- Auto-rollback policy (issue #32): `AUTO_ROLLBACK` (`off|propose|auto`, default
+  `propose`) and `AUTO_ROLLBACK_THRESHOLD` (integer >= 1, default 1) will gate what
+  happens when the post-deploy health watch raises `ERR_POST_DEPLOY_ERRORS` on touched
+  nodes. `off` never rolls back; `propose` keeps the deploy snapshot id and re-offers the
+  one-call `rollback(snapshot_id)` without executing; `auto` executes `rollbackFlows`,
+  which still snapshots the current live flows first (invariant 4) and refuses protected
+  flows unless the note flags "protected". The policy lives in `src/deploy/policy.ts`;
+  wiring it into the deploy state machine is tracked as a follow-up (issue #75), so the
+  env vars are not yet consulted by the running server.
+  **Blast-radius caveat for physical hardware:** the restore is a wholesale `flows`
+  deploy of the pre-deploy snapshot, so it reverts _unrelated_ nodes sharing a touched
+  tab — heating or hot water devices on the same tab as a failing node are reverted too,
+  and the post-restore health watch can miss an error spike that only appears after the
+  revert. For physical hardware prefer `propose` (or a manual, targeted rollback) over
+  `auto`, and verify the touched tab holds no shared hardware before enabling `auto`.
