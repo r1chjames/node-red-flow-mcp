@@ -15,7 +15,17 @@ import {
   watchCommsHealth,
   type PreparedWatch,
 } from "./health.js";
-import type { DeployHealthWatch, Executor, ExecutorContext, ExecutorResult } from "./state.js";
+import { autoRollbackPolicyFromEnv, evaluateAutoRollback, type AutoRollbackDecision } from "./policy.js";
+import type { AutoRollbackPolicyConfig } from "./policy.js";
+import type { RollbackResult } from "./rollback.js";
+import { approvalBackendFromEnv } from "./state.js";
+import type {
+  ApprovalBackend,
+  DeployHealthWatch,
+  Executor,
+  ExecutorContext,
+  ExecutorResult,
+} from "./state.js";
 
 const DEFAULT_HEALTH_WATCH_MS = 30_000;
 const DEFAULT_HEALTH_POLL_INTERVAL_MS = 250;
@@ -35,6 +45,14 @@ export interface NodeRedDeployExecutorOptions {
   healthWatchMs?: number;
   healthPollIntervalMs?: number;
   healthConnectTimeoutMs?: number;
+  /** Approval backend for the wired auto-rollback restore (#75); defaults to approvalBackendFromEnv(). */
+  backend?: ApprovalBackend;
+  /** Caller for the wired auto-rollback restore; defaults to the deploy owner. */
+  caller?: string;
+  /** Protected tab ids/labels for the wired auto-rollback restore; defaults to the #31 allowlist. */
+  protectedFlows?: () => Set<string>;
+  /** Override the wired auto-rollback config (tests); defaults to autoRollbackPolicyFromEnv(). */
+  autoRollback?: AutoRollbackPolicyConfig;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -46,6 +64,16 @@ export class NodeRedDeployExecutor implements Executor {
   private readonly healthWatchMs: number;
   private readonly healthPollIntervalMs: number;
   private readonly healthConnectTimeoutMs: number;
+  /** Approval backend for the wired auto-rollback restore (#75); defaults to approvalBackendFromEnv(). */
+  private readonly backendSource?: () => ApprovalBackend;
+  /** Caller for the wired auto-rollback restore; defaults to the deploy owner. */
+  private readonly caller?: string;
+  /** Protected tab ids/labels for the wired auto-rollback restore; defaults to the #31 allowlist. */
+  private readonly protectedFlows?: () => Set<string>;
+  /** Override the wired auto-rollback config (tests); defaults to autoRollbackPolicyFromEnv(). */
+  private readonly autoRollbackConfig?: AutoRollbackPolicyConfig;
+  /** Executed auto-rollback result (auto mode), attached to the raised deploy error. */
+  private autoRollbackResult: RollbackResult | undefined;
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -56,6 +84,10 @@ export class NodeRedDeployExecutor implements Executor {
     this.healthWatchMs = options.healthWatchMs ?? DEFAULT_HEALTH_WATCH_MS;
     this.healthPollIntervalMs = options.healthPollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
     this.healthConnectTimeoutMs = options.healthConnectTimeoutMs ?? DEFAULT_HEALTH_CONNECT_TIMEOUT_MS;
+    if (options.backend !== undefined) this.backendSource = () => options.backend as ApprovalBackend;
+    if (options.caller !== undefined) this.caller = options.caller;
+    if (options.protectedFlows !== undefined) this.protectedFlows = options.protectedFlows;
+    if (options.autoRollback !== undefined) this.autoRollbackConfig = options.autoRollback;
     this.now = options.now ?? Date.now;
     this.sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   }
@@ -123,7 +155,7 @@ export class NodeRedDeployExecutor implements Executor {
     try {
       await this.client.getRuntimeState();
     } catch (error) {
-      throw new McpError(
+      const raised = new McpError(
         "ERR_POST_DEPLOY_ERRORS",
         `deploy ${deploy.deploy_id} post-deploy verification failed: ${errorMessage(error)}`,
         {
@@ -134,6 +166,18 @@ export class NodeRedDeployExecutor implements Executor {
           rollback: { tool: "rollback", args: { snapshot_id: snapshotId } },
         },
       );
+      await this.evaluatePostDeployErrors({
+        deployId: deploy.deploy_id,
+        touched,
+        snapshotId,
+        revBefore: live.rev,
+        revAfter,
+        errorCount: 1,
+      });
+      if (this.autoRollbackResult !== undefined) {
+        raised.attachDetails({ auto_rollback: this.autoRollbackResult });
+      }
+      throw raised;
     }
 
     const healthWatch =
@@ -168,8 +212,8 @@ export class NodeRedDeployExecutor implements Executor {
       pollIntervalMs: this.healthPollIntervalMs,
       now: this.now,
       sleep: this.sleep,
-      onError: (hits) =>
-        new McpError(
+      onError: async (hits) => {
+        const raised = new McpError(
           "ERR_POST_DEPLOY_ERRORS",
           `deploy ${args.deployId} applied but post-deploy health watch saw ${hits.length} error event(s) on touched nodes`,
           {
@@ -180,7 +224,65 @@ export class NodeRedDeployExecutor implements Executor {
             errors: hits.slice(0, MAX_ERROR_PAYLOADS),
             rollback: { tool: "rollback", args: { snapshot_id: args.snapshotId } },
           },
-        ),
+        );
+        await this.evaluatePostDeployErrors({
+          deployId: args.deployId,
+          touched: args.touched,
+          snapshotId: args.snapshotId,
+          revBefore: args.revBefore,
+          revAfter: args.revAfter,
+          errorCount: hits.length,
+        });
+        if (this.autoRollbackResult !== undefined) {
+          raised.attachDetails({ auto_rollback: this.autoRollbackResult });
+        }
+        return raised;
+      },
     });
+  }
+
+  /** Issue #75: consult the auto-rollback policy on a post-deploy error spike.
+   *
+   * - off/propose: the raised ERR_POST_DEPLOY_ERRORS keeps its rollback offer unchanged.
+   * - auto + tripped: execute rollbackFlows through the policy before the error propagates;
+   *   the policy snapshots the current live flows first (invariant 4) and refuses protected
+   *   flows unless the note flags "protected". A policy throw (invalid config) replaces the
+   *   deploy error; a successful restore is attached to the deploy error as `auto_rollback`.
+   * `errorCount` is the spike size: a runtime verification failure counts as one error;
+   * the health-watch spike counts its matching error events.
+   */
+  private async evaluatePostDeployErrors(args: {
+    deployId: string;
+    touched: Set<string>;
+    snapshotId: string;
+    revBefore: string;
+    revAfter: string;
+    errorCount: number;
+  }): Promise<void> {
+    // Reset per spike: a later non-executing policy must not attach a stale restore.
+    this.autoRollbackResult = undefined;
+    const config = this.autoRollbackConfig ?? autoRollbackPolicyFromEnv();
+    const store =
+      typeof this.snapshotStoreSource === "function" ? this.snapshotStoreSource() : this.snapshotStoreSource;
+    const decision = (await evaluateAutoRollback(
+      {
+        client: this.client,
+        snapshotStore: store,
+        backend: this.backendSource?.() ?? approvalBackendFromEnv(),
+        caller: this.caller ?? args.deployId,
+        protectedFlows: this.protectedFlows,
+        errors: args.errorCount,
+        deployId: args.deployId,
+        snapshotId: args.snapshotId,
+        revBefore: args.revBefore,
+        revAfter: args.revAfter,
+      },
+      config,
+    )) as AutoRollbackDecision;
+    if (decision.result !== undefined) {
+      // Attach the restore outcome (auto mode) to the deploy error so the agent sees it.
+      // The original ERR_POST_DEPLOY_ERRORS is rethrown unchanged below.
+      this.autoRollbackResult = decision.result;
+    }
   }
 }
