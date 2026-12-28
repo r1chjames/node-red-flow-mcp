@@ -267,6 +267,24 @@ describe("evaluateAutoRollback threshold trip per mode", () => {
       expect((caught as McpError).code).toBe("ERR_SCHEMA_VALIDATION");
     }
   });
+
+  it("rejects an unknown mode with ERR_SCHEMA_VALIDATION instead of executing", () => {
+    for (const mode of [
+      "OFF",
+      "disabled",
+      "",
+      "proposee",
+    ] as unknown[] as unknown as AutoRollbackPolicyConfig["mode"][]) {
+      let caught: unknown;
+      try {
+        void evaluateAutoRollback(request(), { mode, threshold: 1 });
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(McpError);
+      expect((caught as McpError).code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+  });
 });
 
 describe("evaluateAutoRollback auto mode never skips the snapshot-first path", () => {

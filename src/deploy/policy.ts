@@ -76,6 +76,12 @@ export function evaluateAutoRollback(
       threshold: config.threshold,
     });
   }
+  if (config.mode !== "off" && config.mode !== "propose" && config.mode !== "auto") {
+    // Fail closed: an unknown mode must never fall through to the auto branch.
+    throw new McpError("ERR_SCHEMA_VALIDATION", "auto_rollback mode must be off, propose or auto", {
+      mode: config.mode as string,
+    });
+  }
   const tripped = request.errors >= config.threshold;
   if (!tripped || config.mode === "off") {
     return {
