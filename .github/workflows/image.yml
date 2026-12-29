@@ -45,6 +45,7 @@ jobs:
             tag="node-red-flow-mcp:$name"
             docker buildx build --platform "$platform" --load -t "$tag" \
               --cache-from type=gha --cache-to type=gha,mode=max .
+            docker run --rm --platform "$platform" --entrypoint git "$tag" --version
             docker run --rm --detach --platform "$platform" --name "$name" \
               --env MCP_CLIENTS_FILE=/smoke-clients.json \
               --volume "$clients:/smoke-clients.json:ro" \

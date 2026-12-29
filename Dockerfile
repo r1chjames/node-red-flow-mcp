@@ -15,6 +15,7 @@ RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/package.json ./
 
+RUN apk add --no-cache git
 RUN addgroup -g 10001 -S app \
   && adduser -u 10001 -S -G app -h /data app \
   && mkdir -p /data && chown app:app /data
