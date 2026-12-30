@@ -29,6 +29,7 @@ export function createPaletteCache(options: PaletteToolsOptions = {}): PaletteCa
     source: {
       getNodes: () => getClient().getNodes(),
       getNodesHtml: () => getClient().getNodesHtml(),
+      getSettings: () => getClient().getSettings(),
     },
     ...(options.ttlMs !== undefined ? { ttlMs: options.ttlMs } : {}),
     ...(options.now !== undefined ? { now: options.now } : {}),

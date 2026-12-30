@@ -27,7 +27,9 @@ Schemas have the shape:
 
 Dynamic output counts (function, switch, delay, trigger — Node-RED's numeric `defaults.outputs` convention) are represented as `{ dynamic: true, min: N }` versus static `{ dynamic: false, count: N }`. Runtime-computed default values become `{ value: null, type: "expression" }`. Credentials carry key names, never values.
 
-Bundled modules (for example `node-red-contrib-home-assistant-websocket`) pass a variable: `var a = {…}, b = a; registerType("t", b)`. The extractor follows such a chain only when each name occurs exactly twice in the script, as its one declaration and the use being followed, and the definition has no spreads, computed keys or by-reference `defaults`/`credentials`. Anything else leaves the type out, so callers get `ERR_UNKNOWN_NODE_TYPE` rather than a guessed schema.
+Bundled modules (for example `node-red-contrib-home-assistant-websocket`) pass a variable: `var a = {…}, b = a; registerType("t", b)`. The extractor follows such a chain only when each name occurs exactly twice in the script, as its one declaration and the use being followed, and nothing the schema reports is computed, spread or passed by reference (default values excepted; those become `expression`). Anything else leaves the type out, so callers get `ERR_UNKNOWN_NODE_TYPE` rather than a guessed schema.
+
+Defaults written as `RED.settings.get("key", …)` are resolved from `GET /settings`, where Node-RED exports each module's settings. Home Assistant nodes keep their schema `version` there, and a node deployed without it is migrated as a legacy one and loses fields such as `entityId`. Only numbers and booleans are copied, so no secret can reach a schema. An unresolved key is reported as `setting`, and `add_node` refuses to omit that field.
 
 Rejected: listing the unsafe patterns (mutation, aliasing, `eval`, patched globals) and resolving everything else. Each review found another escape. It also defended against the wrong thing: palette scripts are only parsed, never run, and they come from modules that already run inside Node-RED with full privileges. The goal is accuracy, not containing a hostile module.
 

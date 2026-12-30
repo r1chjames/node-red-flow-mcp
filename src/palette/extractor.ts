@@ -19,6 +19,11 @@ export interface DefaultField {
   required: boolean;
   /** Config node type when `type: "config"`, e.g. "mqtt-broker". */
   config_type?: string;
+  /**
+   * Runtime setting the definition reads this default from, when `GET /settings` did
+   * not supply a usable value. Callers must provide the field themselves.
+   */
+  setting?: string;
 }
 
 /**
@@ -155,6 +160,29 @@ function valueType(value: unknown): DefaultValueType {
   }
 }
 
+/** Key of a `RED.settings.get("key", …)` call. */
+function settingKey(node: AstNode | undefined): string | undefined {
+  if (node?.type !== "CallExpression" || !isAstNode(node.callee)) return undefined;
+  const callee = node.callee;
+  if (callee.type !== "MemberExpression" || callee.computed === true) return undefined;
+  if (propertyKey(callee.property) !== "get" || !isAstNode(callee.object)) return undefined;
+  const owner = callee.object;
+  if (owner.type !== "MemberExpression" || owner.computed === true) return undefined;
+  if (propertyKey(owner.property) !== "settings" || !isAstNode(owner.object)) return undefined;
+  if (owner.object.type !== "Identifier" || owner.object.name !== "RED") return undefined;
+  return stringArg((node.arguments as unknown[])[0]);
+}
+
+/** Fills defaults read from runtime settings; numbers and booleans only, so no secret can leak. */
+function resolveSettings(schema: NodeSchema, settings: Record<string, unknown>): void {
+  for (const [key, field] of Object.entries(schema.defaults)) {
+    if (field.setting === undefined || !Object.hasOwn(settings, field.setting)) continue;
+    const value = settings[field.setting];
+    if (typeof value !== "number" && typeof value !== "boolean") continue;
+    schema.defaults[key] = { value, type: valueType(value), required: field.required };
+  }
+}
+
 function extractDefault(node: AstNode): DefaultField {
   if (node.type !== "ObjectExpression") {
     const value = literal(node);
@@ -177,7 +205,8 @@ function extractDefault(node: AstNode): DefaultField {
   if (value === UNKNOWN) {
     // Runtime-computed defaults (RED.settings.functionTimeout, RED.validators, …)
     // keep the key and required flag but cannot be resolved statically.
-    return { value: null, type: "expression", required };
+    const setting = settingKey(props.get("value"));
+    return { value: null, type: "expression", required, ...(setting !== undefined ? { setting } : {}) };
   }
   return { value, type: valueType(value), required };
 }
@@ -326,15 +355,22 @@ function hasOnlyPlainProperties(node: AstNode): boolean {
   );
 }
 
-/** False when a spread, computed key or non-literal section could hide schema fields. */
+/** False when any part of the definition the schema reports would have to be guessed. */
 function isFullyDeclared(definition: AstNode): boolean {
   if (!hasOnlyPlainProperties(definition)) return false;
   const props = objectProps(definition);
+  for (const key of ["category", "inputs", "outputs"]) {
+    if (props.has(key) && literal(props.get(key)) === UNKNOWN) return false;
+  }
   for (const section of [props.get("defaults"), props.get("credentials")]) {
     if (section === undefined) continue;
     if (section.type !== "ObjectExpression" || !hasOnlyPlainProperties(section)) return false;
     for (const field of objectProps(section).values()) {
-      if (field.type === "ObjectExpression" && !hasOnlyPlainProperties(field)) return false;
+      if (field.type !== "ObjectExpression" || !hasOnlyPlainProperties(field)) return false;
+      const descriptor = objectProps(field);
+      for (const key of ["type", "required"]) {
+        if (descriptor.has(key) && literal(descriptor.get(key)) === UNKNOWN) return false;
+      }
     }
   }
   return true;
@@ -448,7 +484,8 @@ function skipRegex(text: string, start: number): number {
 // newer acorn or an error-tolerant parser if such script blocks become common.
 function schemasFromRegex(text: string, module: string | undefined): NodeSchema[] {
   const schemas: NodeSchema[] = [];
-  const call = /RED\.nodes\.registerType\s*\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,\s*(?=\{)/g;
+  const call =
+    /RED\.nodes\.registerType\s*\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,(?:\s|\(|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(?=\{)/g;
   let match: RegExpExecArray | null;
   while ((match = call.exec(text)) !== null) {
     const type = match[2].replace(/\\(.)/g, "$1");
@@ -642,9 +679,14 @@ function moduleByTypeFromSets(nodeSets: NodeSetInfo[]): Map<string, string> {
 /**
  * Extracts per-type schemas from the palette HTML served by `GET /nodes`
  * (Accept: text/html), using the JSON module list from `GET /nodes`
- * (Accept: application/json) to map types to their owning module.
+ * (Accept: application/json) to map types to their owning module and `GET /settings`
+ * to resolve defaults the editor reads with `RED.settings.get`.
  */
-export function extractPalette(html: string, nodeSets: NodeSetInfo[] = []): NodeSchema[] {
+export function extractPalette(
+  html: string,
+  nodeSets: NodeSetInfo[] = [],
+  settings: Record<string, unknown> = {},
+): NodeSchema[] {
   const modulesByType = moduleByTypeFromSets(nodeSets);
 
   // `getAllNodeConfigs` prefixes every node set with `<!-- --- [red-module:<id>] --- -->`.
@@ -681,6 +723,7 @@ export function extractPalette(html: string, nodeSets: NodeSetInfo[] = []): Node
       extracted = schemasFromRegex(body, module);
     }
     for (const schema of extracted) {
+      resolveSettings(schema, settings);
       const module = modulesByType.get(schema.type) ?? schema.module;
       schemas.set(schema.type, module === undefined ? schema : { ...schema, module });
     }

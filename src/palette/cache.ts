@@ -1,10 +1,12 @@
-import type { NodeSetInfo } from "../nodered/types.js";
+import type { NodeRedSettings, NodeSetInfo } from "../nodered/types.js";
 import { extractPalette, type NodeSchema } from "./extractor.js";
 
-/** The two Admin API calls the palette is built from. */
+/** The Admin API calls the palette is built from. */
 export interface PaletteSource {
   getNodes(): Promise<NodeSetInfo[]>;
   getNodesHtml(): Promise<string>;
+  /** Without it, defaults read from runtime settings stay unresolved. */
+  getSettings?(): Promise<NodeRedSettings>;
 }
 
 export interface PaletteCacheOptions {
@@ -62,8 +64,12 @@ export class PaletteCache {
 
     const generation = this.generation;
     const promise = (async () => {
-      const [nodeSets, html] = await Promise.all([this.source.getNodes(), this.source.getNodesHtml()]);
-      const schemas = extractPalette(html, nodeSets);
+      const [nodeSets, html, settings] = await Promise.all([
+        this.source.getNodes(),
+        this.source.getNodesHtml(),
+        this.source.getSettings?.(),
+      ]);
+      const schemas = extractPalette(html, nodeSets, settings);
       return {
         schemas,
         byType: new Map(schemas.map((schema) => [schema.type, schema])),

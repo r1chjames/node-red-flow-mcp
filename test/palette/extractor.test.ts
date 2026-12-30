@@ -216,9 +216,35 @@ describe("registerType with an identifier definition", () => {
     ["defaults spread", `var d={defaults:{...base}};RED.nodes.registerType("x",d)`],
     ["defaults by reference", `var d={defaults:base};RED.nodes.registerType("x",d)`],
     ["computed credential key", `var d={credentials:{[k]:{}}};RED.nodes.registerType("x",d)`],
+    ["inputs by reference", `var d={inputs:n,outputs:1};RED.nodes.registerType("x",d)`],
+    ["outputs by reference", `var d={inputs:1,outputs:n};RED.nodes.registerType("x",d)`],
+    ["category by reference", `var d={category:c};RED.nodes.registerType("x",d)`],
+    ["field by reference", `var d={defaults:{a:f}};RED.nodes.registerType("x",d)`],
+    ["field type by reference", `var d={defaults:{a:{value:"",type:T}}};RED.nodes.registerType("x",d)`],
+    [
+      "field required by reference",
+      `var d={defaults:{a:{value:"",required:r}}};RED.nodes.registerType("x",d)`,
+    ],
     ["field spread", `var d={defaults:{a:{...base}}};RED.nodes.registerType("x",d)`],
   ])("leaves the type unknown when the definition is %s", (_name, script) => {
     expect(types(script)).toEqual([]);
+  });
+
+  it("resolves RED.settings.get defaults from runtime settings, numbers and booleans only", () => {
+    const html = page(
+      `RED.nodes.registerType("x",{defaults:{version:{value:RED.settings.get("xVersion",0)}}})`,
+    );
+    const version = (settings?: Record<string, unknown>) =>
+      extractPalette(html, [], settings)[0].defaults.version;
+    const unresolved = { value: null, type: "expression", required: false, setting: "xVersion" };
+    expect(version({ xVersion: 7 })).toEqual({ value: 7, type: "number", required: false });
+    expect(version()).toEqual(unresolved);
+    expect(version({ xVersion: "secret" })).toEqual(unresolved);
+  });
+
+  it("allows comments before the definition when acorn rejects the script", () => {
+    const script = `RED.nodes.registerType("x", /* a *//* b */ // c\n {inputs:1});var = ;`;
+    expect(types(script)).toEqual(["x"]);
   });
 
   it("does not borrow an unrelated object when acorn rejects the script", () => {

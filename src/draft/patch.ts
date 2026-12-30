@@ -11,6 +11,8 @@ export interface PatchDefaultField {
   type: string;
   required: boolean;
   config_type?: string;
+  /** Runtime setting this default needs but the palette could not resolve. */
+  setting?: string;
 }
 
 export interface PatchNodeSchema {
@@ -592,7 +594,9 @@ async function applyAddNode(state: WorkState, op: AddNodeOp, opIndex: number): P
 
   const missingRequired: string[] = [];
   for (const [key, field] of Object.entries(schema.defaults)) {
-    if (!field.required) continue;
+    // An unresolved setting is usually a schema `version`: without it the module migrates
+    // the new node as a legacy one and can drop fields, so never omit it silently.
+    if (!field.required && field.setting === undefined) continue;
     if (node[key] === undefined || node[key] === null) missingRequired.push(key);
   }
   if (missingRequired.length > 0) {

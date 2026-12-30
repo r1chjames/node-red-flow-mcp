@@ -79,6 +79,7 @@ function freshState(overrides: Partial<AdminMockState> = {}): AdminMockState {
 
 function startAdminMock(state: AdminMockState): Promise<MockNodeRed> {
   return startMockNodeRed((req): MockReply => {
+    if (req.method === "GET" && req.path === "/settings") return { body: {} };
     if (req.method === "GET" && req.path === "/nodes") {
       if (req.headers.accept === "application/json") return { body: state.nodeSets };
       if (req.headers.accept === "text/html") return { body: state.html };
