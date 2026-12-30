@@ -237,11 +237,11 @@ describe("registerType with an identifier definition", () => {
 
   it("resolves RED.settings.get defaults from runtime settings, numbers and booleans only", () => {
     const html = page(
-      `RED.nodes.registerType("x",{defaults:{version:{value:RED.settings.get("xVersion",0)}}})`,
+      `var d={defaults:{version:{value:RED.settings.get("xVersion",0)}}};RED.nodes.registerType("x",d)`,
     );
     const version = (settings?: Record<string, unknown>) =>
       extractPalette(html, [], settings)[0].defaults.version;
-    const unresolved = { value: null, type: "expression", required: false, setting: "xVersion" };
+    const unresolved = { value: null, type: "expression", required: false, unresolved: true };
     expect(version({ xVersion: 7 })).toEqual({ value: 7, type: "number", required: false });
     expect(version()).toEqual(unresolved);
     expect(version({ xVersion: "secret" })).toEqual(unresolved);
@@ -249,14 +249,23 @@ describe("registerType with an identifier definition", () => {
 
   it("never copies a setting whose name looks secret", () => {
     const html = page(
-      `RED.nodes.registerType("x",{defaults:{pin:{value:RED.settings.get("alarmPassword",0)}}})`,
+      `var d={defaults:{pin:{value:RED.settings.get("alarmPassword",0)}}};RED.nodes.registerType("x",d)`,
     );
     expect(extractPalette(html, [], { alarmPassword: 123456 })[0].defaults.pin).toEqual({
       value: null,
       type: "expression",
       required: false,
-      setting: "alarmPassword",
+      unresolved: true,
     });
+  });
+
+  it("flags by-reference defaults, but not undefined ones or inline definitions", () => {
+    const def = `{defaults:{a:{value:list},b:{value:void 0},c:{value:undefined}}}`;
+    const plain = { value: null, type: "expression", required: false };
+    const viaVariable = extractPalette(page(`var list=[1],d=${def};RED.nodes.registerType("x",d)`));
+    expect(viaVariable[0].defaults).toEqual({ a: { ...plain, unresolved: true }, b: plain, c: plain });
+    const inline = extractPalette(page(`var list=[1];RED.nodes.registerType("x",${def})`));
+    expect(inline[0].defaults).toEqual({ a: plain, b: plain, c: plain });
   });
 
   it("allows comments before the definition when acorn rejects the script", () => {

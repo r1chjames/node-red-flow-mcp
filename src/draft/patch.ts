@@ -11,8 +11,8 @@ export interface PatchDefaultField {
   type: string;
   required: boolean;
   config_type?: string;
-  /** Runtime setting this default needs but the palette could not resolve. */
-  setting?: string;
+  /** The editor would fill this field, but the palette could not determine its value. */
+  unresolved?: true;
 }
 
 export interface PatchNodeSchema {
@@ -594,9 +594,9 @@ async function applyAddNode(state: WorkState, op: AddNodeOp, opIndex: number): P
 
   const missingRequired: string[] = [];
   for (const [key, field] of Object.entries(schema.defaults)) {
-    // An unresolved setting is usually a schema `version`: without it the module migrates
-    // the new node as a legacy one and can drop fields, so never omit it silently.
-    if (!field.required && field.setting === undefined) continue;
+    // Omitting an unresolved default can break the node: without its schema `version` a
+    // Home Assistant node is migrated as a legacy one and loses fields.
+    if (!field.required && !field.unresolved) continue;
     if (node[key] === undefined || node[key] === null) missingRequired.push(key);
   }
   if (missingRequired.length > 0) {

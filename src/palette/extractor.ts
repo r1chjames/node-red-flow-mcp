@@ -20,11 +20,8 @@ export interface DefaultField {
   required: boolean;
   /** Config node type when `type: "config"`, e.g. "mqtt-broker". */
   config_type?: string;
-  /**
-   * Runtime setting the definition reads this default from, when `GET /settings` did
-   * not supply a usable value. Callers must provide the field themselves.
-   */
-  setting?: string;
+  /** The editor would fill this field but its value could not be determined: supply it explicitly. */
+  unresolved?: true;
 }
 
 /**
@@ -175,20 +172,30 @@ function settingKey(node: AstNode | undefined): string | undefined {
 }
 
 /**
- * Fills defaults read from runtime settings. Schemas reach read-tier clients, so only
+ * Value of a `RED.settings.get("key", …)` default. Schemas reach read-tier clients, so only
  * numbers and booleans are copied, and never from a setting `get_settings` would redact.
  */
-function resolveSettings(schema: NodeSchema, settings: Record<string, unknown>): void {
-  for (const [key, field] of Object.entries(schema.defaults)) {
-    if (field.setting === undefined || !Object.hasOwn(settings, field.setting)) continue;
-    if (SENSITIVE_KEY.test(field.setting)) continue;
-    const value = settings[field.setting];
-    if (typeof value !== "number" && typeof value !== "boolean") continue;
-    schema.defaults[key] = { value, type: valueType(value), required: field.required };
-  }
+function runtimeSetting(node: AstNode | undefined, settings: Record<string, unknown>): unknown {
+  const key = settingKey(node);
+  if (key === undefined || SENSITIVE_KEY.test(key) || !Object.hasOwn(settings, key)) return undefined;
+  const value = settings[key];
+  return typeof value === "number" || typeof value === "boolean" ? value : undefined;
 }
 
-function extractDefault(node: AstNode): DefaultField {
+interface DefaultContext {
+  /** `GET /settings` payload. */
+  settings: Record<string, unknown>;
+  /** Flag defaults that cannot be determined; off for inline definitions, which never had this. */
+  flagUnresolved: boolean;
+}
+
+function isUndefined(node: AstNode | undefined): boolean {
+  if (node === undefined) return true;
+  if (node.type === "Identifier") return node.name === "undefined";
+  return node.type === "UnaryExpression" && node.operator === "void";
+}
+
+function extractDefault(node: AstNode, context: DefaultContext): DefaultField {
   if (node.type !== "ObjectExpression") {
     const value = literal(node);
     if (value === UNKNOWN) return { value: null, type: "expression", required: false };
@@ -210,17 +217,20 @@ function extractDefault(node: AstNode): DefaultField {
   if (value === UNKNOWN) {
     // Runtime-computed defaults (RED.settings.functionTimeout, RED.validators, …)
     // keep the key and required flag but cannot be resolved statically.
-    const setting = settingKey(props.get("value"));
-    return { value: null, type: "expression", required, ...(setting !== undefined ? { setting } : {}) };
+    const source = props.get("value");
+    const setting = runtimeSetting(source, context.settings);
+    if (setting !== undefined) return { value: setting, type: valueType(setting), required };
+    const unresolved = context.flagUnresolved && !isUndefined(source);
+    return { value: null, type: "expression", required, ...(unresolved ? { unresolved } : {}) };
   }
   return { value, type: valueType(value), required };
 }
 
-function extractDefaults(node: AstNode | undefined): Record<string, DefaultField> {
+function extractDefaults(node: AstNode | undefined, context: DefaultContext): Record<string, DefaultField> {
   const defaults: Record<string, DefaultField> = {};
   if (!node || node.type !== "ObjectExpression") return defaults;
   for (const [key, value] of objectProps(node)) {
-    defaults[key] = extractDefault(value);
+    defaults[key] = extractDefault(value, context);
   }
   return defaults;
 }
@@ -270,7 +280,12 @@ function stringArg(node: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function schemaFromRegisterType(type: string, definition: AstNode, module: string | undefined): NodeSchema {
+function schemaFromRegisterType(
+  type: string,
+  definition: AstNode,
+  module: string | undefined,
+  context: DefaultContext,
+): NodeSchema {
   const props = objectProps(definition);
   const defaultsNode = props.get("defaults");
   const category = literal(props.get("category"));
@@ -279,7 +294,7 @@ function schemaFromRegisterType(type: string, definition: AstNode, module: strin
     type,
     ...(module !== undefined ? { module } : {}),
     ...(typeof category === "string" ? { category } : {}),
-    defaults: extractDefaults(defaultsNode),
+    defaults: extractDefaults(defaultsNode, context),
     credentials: extractCredentials(props.get("credentials")),
     inputs,
     outputs: extractOutputs(props.get("outputs"), defaultsNode),
@@ -388,6 +403,7 @@ function schemasFromAst(
   program: AstNode,
   moduleAt: (offset: number) => string | undefined,
   scriptOffset: number,
+  settings: Record<string, unknown>,
 ): NodeSchema[] {
   const schemas: NodeSchema[] = [];
   let names: NameIndex | undefined;
@@ -397,13 +413,16 @@ function schemasFromAst(
     const type = stringArg(args[0]);
     let definition = args[1];
     if (type === undefined || !isAstNode(definition)) return;
+    const flagUnresolved = definition.type === "Identifier";
     if (definition.type === "Identifier") {
       names ??= indexNames(program);
       definition = resolveDefinition(definition, names);
     }
     if (!isAstNode(definition) || definition.type !== "ObjectExpression") return;
     const start = typeof node.start === "number" ? node.start : 0;
-    schemas.push(schemaFromRegisterType(type, definition, moduleAt(scriptOffset + start)));
+    schemas.push(
+      schemaFromRegisterType(type, definition, moduleAt(scriptOffset + start), { settings, flagUnresolved }),
+    );
   });
   return schemas;
 }
@@ -725,13 +744,12 @@ export function extractPalette(
     let extracted: NodeSchema[];
     try {
       const program = parse(body, { ecmaVersion: "latest", sourceType: "script" });
-      extracted = schemasFromAst(program as unknown as AstNode, moduleAt, scriptOffset);
+      extracted = schemasFromAst(program as unknown as AstNode, moduleAt, scriptOffset, settings);
     } catch {
       const module = moduleAt(scriptOffset);
       extracted = schemasFromRegex(body, module);
     }
     for (const schema of extracted) {
-      resolveSettings(schema, settings);
       const module = modulesByType.get(schema.type) ?? schema.module;
       schemas.set(schema.type, module === undefined ? schema : { ...schema, module });
     }

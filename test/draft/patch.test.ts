@@ -1050,7 +1050,7 @@ describe("draft_patch MCP tool", () => {
           getFlows: async () => structuredClone(fixture),
           getNodes: async () => [],
           getNodesHtml: async () =>
-            `<script>RED.nodes.registerType("ha",{inputs:1,outputs:1,defaults:{version:{value:RED.settings.get("haVersion",0)}}})</script>`,
+            `<script>var d={inputs:1,outputs:1,defaults:{version:{value:RED.settings.get("haVersion",0)}}};RED.nodes.registerType("ha",d)</script>`,
           getSettings: async () => settings,
         },
       });

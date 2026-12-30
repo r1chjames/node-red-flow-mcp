@@ -18,6 +18,8 @@ export interface PaletteCacheOptions {
 }
 
 export const DEFAULT_PALETTE_TTL_MS = 5 * 60 * 1000;
+/** Lifetime of a palette built without settings, so a brief outage does not linger. */
+export const DEGRADED_PALETTE_TTL_MS = 10 * 1000;
 
 interface CacheEntry {
   schemas: NodeSchema[];
@@ -64,17 +66,21 @@ export class PaletteCache {
 
     const generation = this.generation;
     const promise = (async () => {
+      let ttlMs = this.ttlMs;
       const [nodeSets, html, settings] = await Promise.all([
         this.source.getNodes(),
         this.source.getNodesHtml(),
         // Few types need settings, so losing them must not take down the whole palette.
-        this.source.getSettings?.().catch(() => undefined),
+        this.source.getSettings?.().catch(() => {
+          ttlMs = Math.min(ttlMs, DEGRADED_PALETTE_TTL_MS);
+          return undefined;
+        }),
       ]);
       const schemas = extractPalette(html, nodeSets, settings);
       return {
         schemas,
         byType: new Map(schemas.map((schema) => [schema.type, schema])),
-        expiresAt: this.now() + this.ttlMs,
+        expiresAt: this.now() + ttlMs,
       };
     })();
     this.inflight = promise;
