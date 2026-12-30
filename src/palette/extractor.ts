@@ -97,6 +97,11 @@ function literal(node: AstNode | undefined): unknown {
       return typeof cooked === "string" ? cooked : UNKNOWN;
     }
     case "UnaryExpression": {
+      // Minified bundles write booleans as `!0` and `!1`.
+      if (node.operator === "!" && isAstNode(node.argument) && node.argument.type === "Literal") {
+        const operand = node.argument.value;
+        return operand === 0 || operand === 1 ? operand === 0 : UNKNOWN;
+      }
       if ((node.operator !== "-" && node.operator !== "+") || !isAstNode(node.argument)) return UNKNOWN;
       const operand = literal(node.argument);
       if (typeof operand !== "number") return UNKNOWN;
@@ -248,18 +253,111 @@ function schemaFromRegisterType(type: string, definition: AstNode, module: strin
   return schema;
 }
 
+interface Binding {
+  init: AstNode;
+  /** Innermost block, function or program holding the declaration. */
+  scope: AstNode;
+}
+
+interface NameIndex {
+  /** How often each name occurs as a binding or reference (property names excluded). */
+  occurrences: Map<string, number>;
+  bindings: Map<string, Binding>;
+}
+
+const NAMED_MEMBERS = new Set(["Property", "MethodDefinition", "PropertyDefinition"]);
+
+function indexNames(program: AstNode): NameIndex {
+  const occurrences = new Map<string, number>();
+  const bindings = new Map<string, Binding>();
+  const visit = (node: unknown, scope: AstNode): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, scope);
+      return;
+    }
+    if (!isAstNode(node)) return;
+    if (node.type === "Identifier") {
+      const name = node.name as string;
+      occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+      return;
+    }
+    if (node.type === "VariableDeclarator" && isAstNode(node.id) && node.id.type === "Identifier") {
+      if (isAstNode(node.init)) bindings.set(node.id.name as string, { init: node.init, scope });
+    }
+    const inner = /^(?:For.*Statement|BlockStatement|StaticBlock|SwitchStatement)$/.test(node.type ?? "")
+      ? node
+      : scope;
+    for (const key in node) {
+      // `a.name` and `{ name: … }` name a property, not a variable.
+      if (key === "property" && node.type === "MemberExpression" && node.computed !== true) continue;
+      if (key === "key" && NAMED_MEMBERS.has(node.type ?? "") && node.computed !== true) continue;
+      const child = node[key];
+      if (child !== null && typeof child === "object") visit(child, inner);
+    }
+  };
+  visit(program, program);
+  return { occurrences, bindings };
+}
+
+function encloses(scope: AstNode, node: AstNode): boolean {
+  return (scope.start as number) <= (node.start as number) && (node.end as number) <= (scope.end as number);
+}
+
+/**
+ * Follows `var a = {…}, b = a; registerType("t", b)` to the object literal. A name
+ * resolves only when it occurs exactly twice in the script: its one declaration and
+ * the use being followed. Any other occurrence could reassign, mutate or leak the
+ * object, so the definition is treated as unresolvable rather than guessed.
+ */
+function resolveDefinition(node: AstNode, names: NameIndex): AstNode | undefined {
+  let current = node;
+  while (current.type === "Identifier") {
+    const name = current.name as string;
+    const binding = names.bindings.get(name);
+    if (!binding || names.occurrences.get(name) !== 2 || !encloses(binding.scope, current)) return undefined;
+    current = binding.init;
+  }
+  return current.type === "ObjectExpression" && isFullyDeclared(current) ? current : undefined;
+}
+
+function hasOnlyPlainProperties(node: AstNode): boolean {
+  return (node.properties as AstNode[]).every(
+    (prop) => prop.type === "Property" && prop.computed !== true && prop.kind === "init",
+  );
+}
+
+/** False when a spread, computed key or non-literal section could hide schema fields. */
+function isFullyDeclared(definition: AstNode): boolean {
+  if (!hasOnlyPlainProperties(definition)) return false;
+  const props = objectProps(definition);
+  for (const section of [props.get("defaults"), props.get("credentials")]) {
+    if (section === undefined) continue;
+    if (section.type !== "ObjectExpression" || !hasOnlyPlainProperties(section)) return false;
+    for (const field of objectProps(section).values()) {
+      if (field.type === "ObjectExpression" && !hasOnlyPlainProperties(field)) return false;
+    }
+  }
+  return true;
+}
+
 function schemasFromAst(
-  program: unknown,
+  program: AstNode,
   moduleAt: (offset: number) => string | undefined,
   scriptOffset: number,
 ): NodeSchema[] {
   const schemas: NodeSchema[] = [];
+  let names: NameIndex | undefined;
   walk(program, (node) => {
     if (node.type !== "CallExpression" || !isRegisterTypeCallee(node.callee)) return;
     const args = Array.isArray(node.arguments) ? (node.arguments as unknown[]) : [];
     const type = stringArg(args[0]);
-    const definition = args[1];
-    if (type === undefined || !isAstNode(definition) || definition.type !== "ObjectExpression") return;
+    let definition = args[1];
+    if (type === undefined || !isAstNode(definition)) return;
+    if (definition.type === "Identifier") {
+      names ??= indexNames(program);
+      definition = resolveDefinition(definition, names);
+    }
+    if (!isAstNode(definition) || definition.type !== "ObjectExpression") return;
     const start = typeof node.start === "number" ? node.start : 0;
     schemas.push(schemaFromRegisterType(type, definition, moduleAt(scriptOffset + start)));
   });
@@ -350,12 +448,11 @@ function skipRegex(text: string, start: number): number {
 // newer acorn or an error-tolerant parser if such script blocks become common.
 function schemasFromRegex(text: string, module: string | undefined): NodeSchema[] {
   const schemas: NodeSchema[] = [];
-  const call = /RED\.nodes\.registerType\s*\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,/g;
+  const call = /RED\.nodes\.registerType\s*\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,\s*(?=\{)/g;
   let match: RegExpExecArray | null;
   while ((match = call.exec(text)) !== null) {
     const type = match[2].replace(/\\(.)/g, "$1");
-    const open = text.indexOf("{", call.lastIndex);
-    if (open === -1) continue;
+    const open = call.lastIndex;
     const close = findClosingBrace(text, open);
     if (close === -1) continue;
     const body = text.slice(open + 1, close);
@@ -578,7 +675,7 @@ export function extractPalette(html: string, nodeSets: NodeSetInfo[] = []): Node
     let extracted: NodeSchema[];
     try {
       const program = parse(body, { ecmaVersion: "latest", sourceType: "script" });
-      extracted = schemasFromAst(program, moduleAt, scriptOffset);
+      extracted = schemasFromAst(program as unknown as AstNode, moduleAt, scriptOffset);
     } catch {
       const module = moduleAt(scriptOffset);
       extracted = schemasFromRegex(body, module);
