@@ -4,6 +4,7 @@ import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "..
 import { McpError, isMcpError } from "../errors.js";
 import { NodeRedClient, UpstreamError } from "../nodered/client.js";
 import type { NodeRedNode } from "../nodered/types.js";
+import { SENSITIVE_KEY } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 
 export interface InspectToolsOptions {
@@ -360,8 +361,6 @@ function snippetFor(text: string, matcher: Matcher): string {
   return line.trim().slice(0, 120);
 }
 
-const SENSITIVE_KEY =
-  /(pass(word)?|secret|token|auth|credential|api[-_]?key|access[-_]?key|private|key$|[-_]key|salt|hash|cert|signing|connection[-_]?string|dsn)/i;
 const CREDENTIAL_URL = /([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi;
 
 function redactSecrets(value: unknown, key?: string): unknown {

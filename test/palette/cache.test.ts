@@ -96,6 +96,17 @@ describe("PaletteCache", () => {
     expect(source.calls).toBe(1);
   });
 
+  it("still serves the palette when runtime settings are unavailable", async () => {
+    const source: PaletteSource = {
+      getNodes: async () => nodeSets,
+      getNodesHtml: async () => html,
+      getSettings: async () => {
+        throw new Error("forbidden");
+      },
+    };
+    expect(await new PaletteCache({ source }).get("inject")).toBeDefined();
+  });
+
   it("does not cache failures and retries on the next call", async () => {
     let fail = true;
     const source: PaletteSource = {

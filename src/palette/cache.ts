@@ -5,7 +5,7 @@ import { extractPalette, type NodeSchema } from "./extractor.js";
 export interface PaletteSource {
   getNodes(): Promise<NodeSetInfo[]>;
   getNodesHtml(): Promise<string>;
-  /** Without it, defaults read from runtime settings stay unresolved. */
+  /** Without it, or when it fails, defaults read from runtime settings stay unresolved. */
   getSettings?(): Promise<NodeRedSettings>;
 }
 
@@ -67,7 +67,8 @@ export class PaletteCache {
       const [nodeSets, html, settings] = await Promise.all([
         this.source.getNodes(),
         this.source.getNodesHtml(),
-        this.source.getSettings?.(),
+        // Few types need settings, so losing them must not take down the whole palette.
+        this.source.getSettings?.().catch(() => undefined),
       ]);
       const schemas = extractPalette(html, nodeSets, settings);
       return {

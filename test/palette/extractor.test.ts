@@ -218,6 +218,11 @@ describe("registerType with an identifier definition", () => {
     ["computed credential key", `var d={credentials:{[k]:{}}};RED.nodes.registerType("x",d)`],
     ["inputs by reference", `var d={inputs:n,outputs:1};RED.nodes.registerType("x",d)`],
     ["outputs by reference", `var d={inputs:1,outputs:n};RED.nodes.registerType("x",d)`],
+    ["string port counts", `var d={inputs:"1",outputs:"1"};RED.nodes.registerType("x",d)`],
+    [
+      "default output count by reference",
+      `var d={inputs:1,outputs:1,defaults:{outputs:{value:n}}};RED.nodes.registerType("x",d)`,
+    ],
     ["category by reference", `var d={category:c};RED.nodes.registerType("x",d)`],
     ["field by reference", `var d={defaults:{a:f}};RED.nodes.registerType("x",d)`],
     ["field type by reference", `var d={defaults:{a:{value:"",type:T}}};RED.nodes.registerType("x",d)`],
@@ -240,6 +245,18 @@ describe("registerType with an identifier definition", () => {
     expect(version({ xVersion: 7 })).toEqual({ value: 7, type: "number", required: false });
     expect(version()).toEqual(unresolved);
     expect(version({ xVersion: "secret" })).toEqual(unresolved);
+  });
+
+  it("never copies a setting whose name looks secret", () => {
+    const html = page(
+      `RED.nodes.registerType("x",{defaults:{pin:{value:RED.settings.get("alarmPassword",0)}}})`,
+    );
+    expect(extractPalette(html, [], { alarmPassword: 123456 })[0].defaults.pin).toEqual({
+      value: null,
+      type: "expression",
+      required: false,
+      setting: "alarmPassword",
+    });
   });
 
   it("allows comments before the definition when acorn rejects the script", () => {

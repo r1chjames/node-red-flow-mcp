@@ -1,5 +1,6 @@
 import { parse } from "acorn";
 import type { NodeSetInfo } from "../nodered/types.js";
+import { SENSITIVE_KEY } from "../sensitive.js";
 
 /** How a default value was written in the node definition. */
 export type DefaultValueType =
@@ -173,10 +174,14 @@ function settingKey(node: AstNode | undefined): string | undefined {
   return stringArg((node.arguments as unknown[])[0]);
 }
 
-/** Fills defaults read from runtime settings; numbers and booleans only, so no secret can leak. */
+/**
+ * Fills defaults read from runtime settings. Schemas reach read-tier clients, so only
+ * numbers and booleans are copied, and never from a setting `get_settings` would redact.
+ */
 function resolveSettings(schema: NodeSchema, settings: Record<string, unknown>): void {
   for (const [key, field] of Object.entries(schema.defaults)) {
     if (field.setting === undefined || !Object.hasOwn(settings, field.setting)) continue;
+    if (SENSITIVE_KEY.test(field.setting)) continue;
     const value = settings[field.setting];
     if (typeof value !== "number" && typeof value !== "boolean") continue;
     schema.defaults[key] = { value, type: valueType(value), required: field.required };
@@ -359,15 +364,18 @@ function hasOnlyPlainProperties(node: AstNode): boolean {
 function isFullyDeclared(definition: AstNode): boolean {
   if (!hasOnlyPlainProperties(definition)) return false;
   const props = objectProps(definition);
-  for (const key of ["category", "inputs", "outputs"]) {
-    if (props.has(key) && literal(props.get(key)) === UNKNOWN) return false;
+  if (props.has("category") && literal(props.get("category")) === UNKNOWN) return false;
+  for (const key of ["inputs", "outputs"]) {
+    if (props.has(key) && numericLiteral(props.get(key)) === undefined) return false;
   }
   for (const section of [props.get("defaults"), props.get("credentials")]) {
     if (section === undefined) continue;
     if (section.type !== "ObjectExpression" || !hasOnlyPlainProperties(section)) return false;
-    for (const field of objectProps(section).values()) {
+    for (const [name, field] of objectProps(section)) {
       if (field.type !== "ObjectExpression" || !hasOnlyPlainProperties(field)) return false;
       const descriptor = objectProps(field);
+      // `defaults.outputs` overrides the static port count, so it must be known too.
+      if (name === "outputs" && numericLiteral(descriptor.get("value")) === undefined) return false;
       for (const key of ["type", "required"]) {
         if (descriptor.has(key) && literal(descriptor.get(key)) === UNKNOWN) return false;
       }
