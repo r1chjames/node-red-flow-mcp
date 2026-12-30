@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  ALL_FLOWS_PROTECTED,
   checkProtectedFlows,
   isProtectedFlowNode,
   PROTECTED_FLOWS_ENV,
   PROTECTED_FLOWS_FILE_ENV,
+  PROTECTED_FLOWS_OPT_OUT,
   protectedFlows,
   warnUnresolvedProtectedFlows,
   type ProtectedFlowClient,
@@ -30,9 +32,33 @@ describe("protected flows allowlist", () => {
     }
   });
 
-  it("returns an empty allowlist when nothing is configured", () => {
-    expect(protectedFlows({})).toEqual(new Set());
-    expect(isProtectedFlowNode({ id: "tab_hot", label: "Hot Water" }, protectedFlows({}))).toBe(false);
+  it("fails closed when the allowlist is unset or empty", () => {
+    const envs = [{}, { [PROTECTED_FLOWS_ENV]: "" }, { [PROTECTED_FLOWS_ENV]: " , , " }];
+    for (const env of envs) {
+      const allowlist = protectedFlows(env);
+      expect(allowlist).toEqual(new Set([ALL_FLOWS_PROTECTED]));
+      expect(isProtectedFlowNode({ id: "tab_any", label: "Anything" }, allowlist)).toBe(true);
+    }
+  });
+
+  it("disables protection only with the explicit inline opt-out", () => {
+    const env = { [PROTECTED_FLOWS_ENV]: " NONE " };
+    const allowlist = protectedFlows(env);
+    expect(allowlist).toEqual(new Set());
+    expect(PROTECTED_FLOWS_OPT_OUT).toBe("none");
+    expect(isProtectedFlowNode({ id: "tab_any", label: "Anything" }, allowlist)).toBe(false);
+  });
+
+  it("fails closed for empty file allowlists and ignores inline opt-out when a file is configured", () => {
+    const arrayFile = tempFile("empty-array.json", "[]");
+    expect(protectedFlows({ [PROTECTED_FLOWS_FILE_ENV]: arrayFile, [PROTECTED_FLOWS_ENV]: "none" })).toEqual(
+      new Set([ALL_FLOWS_PROTECTED]),
+    );
+
+    const objectFile = tempFile("empty-object-allowlist.json", JSON.stringify({ ids: [], labels: [] }));
+    expect(protectedFlows({ [PROTECTED_FLOWS_FILE_ENV]: objectFile, [PROTECTED_FLOWS_ENV]: "none" })).toEqual(
+      new Set([ALL_FLOWS_PROTECTED]),
+    );
   });
 
   it("parses comma-separated env entries, trimming, dropping blanks and deduping", () => {
@@ -117,7 +143,7 @@ describe("protected flows allowlist", () => {
     expect(resolvedWarnings).toEqual([]);
   });
 
-  it("warnUnresolvedProtectedFlows is a no-op without an allowlist", async () => {
+  it("warnUnresolvedProtectedFlows fails closed without an allowlist", async () => {
     const getFlows = vi.fn();
     const warn = vi.fn();
     const warnings = await warnUnresolvedProtectedFlows({
@@ -125,9 +151,26 @@ describe("protected flows allowlist", () => {
       warn,
       client: { getFlows },
     });
-    expect(warnings).toEqual([]);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("failing closed");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(warnings[0]);
     expect(getFlows).not.toHaveBeenCalled();
-    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("warnUnresolvedProtectedFlows reports the explicit opt-out without an allowlist", async () => {
+    const getFlows = vi.fn();
+    const warn = vi.fn();
+    const warnings = await warnUnresolvedProtectedFlows({
+      env: { [PROTECTED_FLOWS_ENV]: "none" },
+      warn,
+      client: { getFlows },
+    });
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("disabled by explicit opt-out");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(warnings[0]);
+    expect(getFlows).not.toHaveBeenCalled();
   });
 
   it("warnUnresolvedProtectedFlows warns and skips when NODERED_TOKEN is missing", async () => {
@@ -136,9 +179,12 @@ describe("protected flows allowlist", () => {
       env: { [PROTECTED_FLOWS_ENV]: "tab_hot" },
       warn,
     });
-    expect(warnings).toEqual([]);
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0]?.[0]).toContain("NODERED_TOKEN");
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toContain("protected-flow allowlist configured (1 entry)");
+    expect(warnings[1]).toContain("NODERED_TOKEN");
+    expect(warn).toHaveBeenCalledTimes(2);
+    expect(warn).toHaveBeenNthCalledWith(1, warnings[0]);
+    expect(warn).toHaveBeenNthCalledWith(2, warnings[1]);
   });
 
   it("warnUnresolvedProtectedFlows checks an injected client once and returns warnings", async () => {
@@ -152,8 +198,10 @@ describe("protected flows allowlist", () => {
       client: { getFlows },
     });
     expect(getFlows).toHaveBeenCalledTimes(1);
-    expect(result).toHaveLength(1);
-    expect(result[0]).toContain('"tab_gone"');
+    expect(result).toHaveLength(2);
+    expect(result[0]).toBe("node-red-flow-mcp: protected-flow allowlist configured (2 entries)");
+    expect(result[1]).toContain('"tab_gone"');
+    expect(warnings).toHaveLength(2);
     expect(warnings).toEqual(result);
   });
 });

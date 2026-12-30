@@ -166,6 +166,7 @@ function request(
     backend: new NoneApprovalBackend(),
     caller: CALLER,
     healthWatchMs: 0,
+    protectedFlows: () => new Set(),
     ...overrides,
   };
   return {
@@ -297,6 +298,7 @@ describe("evaluateAutoRollback auto mode never skips the snapshot-first path", (
       backend: new NoopBackend(),
       caller: CALLER,
       healthWatchMs: 0,
+      protectedFlows: () => new Set(),
     };
 
     const decision = await evaluateAutoRollback(

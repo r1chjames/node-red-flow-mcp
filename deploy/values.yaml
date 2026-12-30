@@ -43,8 +43,11 @@ sidecar:
     # Pod-local audit log. Mount a writable volume (matching uid 10001) if the
     # audit trail must survive a pod restart.
     AUDIT_LOG_PATH: /tmp/audit.jsonl
-    # Protected-flow allowlist (issue #31). Comma-separated tab/subflow ids,
-    # labels or names; heating and hot water are protected in production.
+    # Protected-flow allowlist (issue #31). Unset/empty fails closed: deploy,
+    # rollback and trigger_inject refuse every touched tab with ERR_PROTECTED_FLOW.
+    # Set a comma-separated list of tab/subflow ids, labels or names to protect
+    # heating and hot water in production. "none" is the explicit opt-out only when
+    # there truly are no protected tabs.
     # NODE_RED_PROTECTED_FLOWS_FILE wins over this inline value when set.
     NODE_RED_PROTECTED_FLOWS: ""
 

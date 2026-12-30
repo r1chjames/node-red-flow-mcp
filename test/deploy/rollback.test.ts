@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import type { CommsState } from "../../src/comms/client.js";
+import { protectedFlows as protectedFlowsFromEnv } from "../../src/config/protected.js";
 import type { DeployExecutorClient } from "../../src/deploy/executor.js";
 import { rollbackFlows, type RollbackOptions } from "../../src/deploy/rollback.js";
 import {
@@ -207,6 +208,7 @@ function baseOptions(state: MockState, overrides: Partial<RollbackOptions> = {})
       now += ms;
       await Promise.resolve();
     },
+    protectedFlows: () => new Set(),
     ...overrides,
   };
 }
@@ -434,6 +436,36 @@ describe("rollbackFlows", () => {
     expect(state.postCalls).toBe(0);
     expect(state.runtimeCalls).toBe(0);
     expect(store.listSnapshots()).toHaveLength(1);
+  });
+
+  it("fails closed for unset and empty allowlists and rolls back with explicit opt-out", async () => {
+    commitDeploySnapshot();
+    for (const env of [{}, { NODE_RED_PROTECTED_FLOWS: "" }]) {
+      const state: MockState = {
+        live: { rev: "rev-1", flows: liveFlows() },
+        postCalls: 0,
+        runtimeCalls: 0,
+      };
+      const error = await rejectsWithCode(
+        rollbackFlows(baseOptions(state, { protectedFlows: () => protectedFlowsFromEnv(env) })),
+        "ERR_PROTECTED_FLOW",
+      );
+      expect(error.details).toMatchObject({ protected_tabs: ["tab1"], backend: "none" });
+      expect(state.postCalls).toBe(0);
+    }
+
+    const optOutState: MockState = {
+      live: { rev: "rev-1", flows: liveFlows() },
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const result = await rollbackFlows(
+      baseOptions(optOutState, {
+        protectedFlows: () => protectedFlowsFromEnv({ NODE_RED_PROTECTED_FLOWS: "none" }),
+      }),
+    );
+    expect(optOutState.postCalls).toBe(1);
+    expect(result.restored_snapshot_id).toBeDefined();
   });
 
   it("requires a protected note flag with the Chit backend enabled and requests no approval without one", async () => {

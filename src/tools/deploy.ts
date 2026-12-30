@@ -98,7 +98,7 @@ export function registerDeployTools(
     if (options.executor) return options.executor;
     // The wired auto-rollback restore (issue #75) must see the same protected-flow
     // allowlist and approval backend as the deploy path (invariant 8); without them
-    // rollbackFlows resolves an empty allowlist and never refuses protected tabs.
+    // rollbackFlows falls back to the env/file allowlist, which fails closed.
     return new NodeRedDeployExecutor({
       client: options.deployClient ?? clientFromEnv(),
       snapshotStore: options.snapshotStore ?? (() => new SnapshotStore()),
