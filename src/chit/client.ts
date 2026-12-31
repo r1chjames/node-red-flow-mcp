@@ -53,11 +53,13 @@ export function canonicalJson(value: unknown): string {
   return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
 }
 
-/** Binds an approval request to the exact diff, base rev and deploy type. */
+/** Binds an approval request to the exact diff, base rev, deploy type and credential digest. */
 export function approvalBindingHash(binding: {
   diff: unknown;
   base_rev: string;
   deployment_type: string;
+  /** Keyed digest of credential differences; absent for admin actions that carry no flows. */
+  credential_digest?: string;
 }): string {
   return createHash("sha256").update(canonicalJson(binding), "utf8").digest("hex");
 }

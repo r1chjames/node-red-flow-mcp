@@ -22,7 +22,7 @@ import {
   type ChitRequestStatus,
 } from "../chit/client.js";
 import { anyProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
-import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
+import { computeDraftDiff, credentialChangeDigest, stripCredentialValues } from "../diff/diff.js";
 import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
 import type { Draft } from "../draft/types.js";
@@ -583,6 +583,7 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
   const preview = buildPreview(draft, live.flows, protectedIds);
   const bindingHash = approvalBindingHash({
     diff: computeDraftDiff(live.flows, draft.flows, draft.base_rev),
+    credential_digest: credentialChangeDigest(live.flows, draft.flows),
     base_rev: draft.base_rev,
     deployment_type: deploymentType,
   });
@@ -744,6 +745,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
           }
           const currentHash = approvalBindingHash({
             diff: computeDraftDiff(live.flows, draft.flows, current.base_rev),
+            credential_digest: credentialChangeDigest(live.flows, draft.flows),
             base_rev: current.base_rev,
             deployment_type: current.deployment_type,
           });

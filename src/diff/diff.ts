@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto";
 import type { NodeRedNode } from "../nodered/types.js";
+import { canonicalJson } from "../chit/client.js";
 import { unifiedDiff } from "./unified.js";
 
 export const CONFIG_FLOW_ID = "__config__";
@@ -78,6 +80,73 @@ export function deepEqual(a: unknown, b: unknown): boolean {
   return false;
 }
 
+function credentialRecord(node: NodeRedNode | undefined): Record<string, unknown> {
+  const credentials = node?.credentials;
+  if (typeof credentials !== "object" || credentials === null || Array.isArray(credentials)) return {};
+  return credentials as Record<string, unknown>;
+}
+
+/** Mirrors inspect's credentials_set rule: reports set/unset, never the value. */
+function isUnsetCredential(value: unknown): boolean {
+  if (value === null || value === undefined) return true;
+  if (typeof value === "string") return value.trim() === "";
+  if (Array.isArray(value)) return value.length === 0;
+  if (typeof value === "object") return Object.keys(value as object).length === 0;
+  return false;
+}
+
+function credentialFieldChanges(
+  liveNode: NodeRedNode | undefined,
+  draftNode: NodeRedNode | undefined,
+): FieldChange[] {
+  const live = credentialRecord(liveNode);
+  const draft = credentialRecord(draftNode);
+  const keys = [...new Set([...Object.keys(live), ...Object.keys(draft)])].sort();
+  const fields: FieldChange[] = [];
+  for (const key of keys) {
+    const before = live[key];
+    const after = draft[key];
+    if (deepEqual(before, after)) continue;
+    fields.push({
+      field: `credentials.${key}`,
+      before: isUnsetCredential(before) ? "unset" : "set",
+      after: isUnsetCredential(after) ? "unset" : "set",
+    });
+  }
+  return fields;
+}
+
+function credentialValueDigest(nodeId: string, key: string, value: unknown): string {
+  return createHash("sha256")
+    .update(`${nodeId}\0${key}\0${canonicalJson(value)}`, "utf8")
+    .digest("hex");
+}
+
+/**
+ * Keyed sha256 digest of every credential difference between live and draft flows,
+ * binding approvals to credential changes without exposing, logging or persisting values.
+ */
+export function credentialChangeDigest(liveFlows: NodeRedNode[], draftFlows: NodeRedNode[]): string {
+  const liveById = new Map(liveFlows.map((node) => [node.id, node]));
+  const draftById = new Map(draftFlows.map((node) => [node.id, node]));
+  const ids = [...new Set([...liveById.keys(), ...draftById.keys()])].sort();
+  const entries: string[] = [];
+  for (const id of ids) {
+    const live = credentialRecord(liveById.get(id));
+    const draft = credentialRecord(draftById.get(id));
+    const keys = [...new Set([...Object.keys(live), ...Object.keys(draft)])].sort();
+    for (const key of keys) {
+      const before = live[key];
+      const after = draft[key];
+      if (deepEqual(before, after)) continue;
+      const beforeDigest = before === undefined ? "-" : credentialValueDigest(id, key, before);
+      const afterDigest = after === undefined ? "-" : credentialValueDigest(id, key, after);
+      entries.push(`${id}\0${key}\0${beforeDigest}\0${afterDigest}`);
+    }
+  }
+  return createHash("sha256").update(entries.join("\n"), "utf8").digest("hex");
+}
+
 function cloneValue(value: unknown): unknown {
   if (value === undefined) return null;
   try {
@@ -138,6 +207,8 @@ export function computeDraftDiff(
 ): DraftDiff {
   const live = stripCredentialValues(liveFlows);
   const draft = stripCredentialValues(draftFlows);
+  const rawLiveById = new Map(liveFlows.map((node) => [node.id, node]));
+  const rawDraftById = new Map(draftFlows.map((node) => [node.id, node]));
   const liveById = new Map(live.map((node) => [node.id, node]));
   const draftById = new Map(draft.map((node) => [node.id, node]));
   const flowDefs = new Map<string, NodeRedNode>();
@@ -188,8 +259,11 @@ export function computeDraftDiff(
         ...(name !== undefined ? { name } : {}),
         node: cloneValue(liveNode) as NodeRedNode,
       });
-    } else if (liveNode !== undefined && draftNode !== undefined && !deepEqual(liveNode, draftNode)) {
-      const fields = fieldChanges(liveNode, draftNode);
+    } else if (liveNode !== undefined && draftNode !== undefined) {
+      const fields = [
+        ...fieldChanges(liveNode, draftNode),
+        ...credentialFieldChanges(rawLiveById.get(id), rawDraftById.get(id)),
+      ];
       if (fields.length === 0) continue;
       const entry = accumulatorFor(flowKeyOf(draftNode));
       const name = nodeName(draftNode);

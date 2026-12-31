@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { approvalBindingHash, ChitGatewayClient, type FetchLike } from "../../src/chit/client.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../../src/config/protected.js";
-import { computeDraftDiff } from "../../src/diff/diff.js";
+import { computeDraftDiff, credentialChangeDigest } from "../../src/diff/diff.js";
 import type { FlowSource } from "../../src/draft/session.js";
 import { DraftStore } from "../../src/draft/store.js";
 import {
@@ -364,6 +364,47 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
   });
 
+  it("names credential keys in the preview and denies a credential change after draft_deploy", async () => {
+    const draftId = beginDraft(
+      changedFlows().map((node) =>
+        node.id === "n1" ? { ...node, credentials: { password: "PREVIEW-CRED-SECRET" } } : node,
+      ),
+    );
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "approved" } },
+    );
+    const deps = makeDeps({ backend });
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "credential rotation" },
+      deps,
+    );
+    expect(deploy.status).toBe("pending");
+    expect(deploy.preview.flows.flatMap((flow) => flow.lines)).toContain(
+      "~ n1 (inject) Start: credentials.password",
+    );
+    expect(JSON.stringify(deploy.preview)).not.toContain("PREVIEW-CRED-SECRET");
+
+    const draft = draftStore.get(draftId, OWNER);
+    draft.flows = draft.flows.map((node) =>
+      node.id === "n1" ? { ...node, credentials: { password: "LATE-CRED-SECRET" } } : node,
+    );
+    draft.seq += 1;
+    draftStore.save(draft);
+
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/ERR_APPROVAL_DENIED/);
+    expect(executor.calls).toHaveLength(0);
+    const persisted = readFileSync(stateFile(deploy.deploy_id), "utf8");
+    expect(persisted).not.toContain("LATE-CRED-SECRET");
+    expect(persisted).not.toContain("PREVIEW-CRED-SECRET");
+  });
+
   it("posts only the validated draft when it is patched during execution", async () => {
     const draftId = beginDraft(changedFlows());
     let recordedFlows: NodeRedNode[] = [];
@@ -618,6 +659,7 @@ describe("chit backend", () => {
     expect(calls[0]?.body.binding_hash).toBe(
       approvalBindingHash({
         diff: computeDraftDiff(live.flows, changedFlows(), BASE_REV),
+        credential_digest: credentialChangeDigest(live.flows, changedFlows()),
         base_rev: BASE_REV,
         deployment_type: "nodes",
       }),
