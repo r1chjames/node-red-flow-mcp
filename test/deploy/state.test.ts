@@ -254,6 +254,24 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(executor.calls).toHaveLength(0);
   });
 
+  it("refuses a config-node change referenced by a protected tab with ERR_PROTECTED_FLOW", async () => {
+    live.flows = [
+      { id: "tab1", type: "tab", label: "Heating" },
+      { id: "cfg1", type: "mqtt-broker", name: "Broker" },
+      { id: "n1", type: "mqtt in", z: "tab1", broker: "cfg1", topic: "heat", wires: [[]] },
+    ];
+    const draftId = beginDraft(
+      live.flows.map((node) => (node.id === "cfg1" ? { ...node, name: "Renamed Broker" } : node)),
+    );
+    const deps = makeDeps({ protectedFlows: () => new Set(["tab1"]) });
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "rename broker" }, deps),
+      "ERR_PROTECTED_FLOW",
+    );
+    expect(error.details).toMatchObject({ protected_tabs: ["tab1"], backend: "none" });
+    expect(executor.calls).toHaveLength(0);
+  });
+
   it("fails closed for unset and empty allowlists and deploys with explicit opt-out", async () => {
     const draftId = beginDraft();
     for (const env of [{}, { NODE_RED_PROTECTED_FLOWS: "" }]) {

@@ -1,6 +1,7 @@
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { tierAllows, type Tier } from "../tiers.js";
+import { nodeReferencesId } from "../references.js";
 import { isRefAlias, RefScope, refToId } from "./refs.js";
 import type { DraftStore } from "./store.js";
 import { draftMetadata, type Draft, type DraftMetadata, type DraftOpRecord } from "./types.js";
@@ -184,40 +185,6 @@ const NO_SCHEMAS: PatchSchemaSource = { get: async () => undefined };
 const STRUCTURAL_TYPES = new Set(["tab", "subflow", "group", "comment"]);
 const RESERVED_ADD_KEYS = new Set(["op", "ref", "id", "z", "type", "fields"]);
 const NODE_CORE_KEYS = new Set(["id", "type", "z", "credentials"]);
-// Presentation/data fields whose value may coincidentally equal a config node id.
-const NON_REFERENCE_KEYS = new Set([
-  "id",
-  "type",
-  "z",
-  "wires",
-  "links",
-  "credentials",
-  "g",
-  "name",
-  "label",
-  "info",
-  "topic",
-  "entity_id",
-  "payload",
-  "comment",
-  "category",
-  "color",
-  "icon",
-  "environment",
-  "outputLabels",
-  "func",
-  "initialize",
-  "finalize",
-  "template",
-  "once",
-  "onceDelay",
-  "x",
-  "y",
-  "w",
-  "h",
-  "d",
-  "disabled",
-]);
 const NODE_WIDTH = 200;
 const NODE_HEIGHT = 40;
 const GROUP_PAD = 20;
@@ -371,25 +338,12 @@ function deepMerge(target: Record<string, unknown>, patch: Record<string, unknow
   }
 }
 
-function referencesId(value: unknown, id: string, depth = 0): boolean {
-  if (typeof value === "string") return value === id;
-  if (Array.isArray(value)) return value.some((entry) => referencesId(entry, id, depth + 1));
-  if (isPlainRecord(value) && depth < 8) {
-    return Object.values(value).some((entry) => referencesId(entry, id, depth + 1));
-  }
-  return false;
-}
-
 function referencingNodes(state: WorkState, target: NodeRedNode): string[] {
   const refs: string[] = [];
   for (const node of state.flows) {
     if (node.id === target.id || isStructural(node)) continue;
-    for (const [key, value] of Object.entries(node)) {
-      if (NON_REFERENCE_KEYS.has(key)) continue;
-      if (referencesId(value, target.id)) {
-        refs.push(node.id);
-        break;
-      }
+    if (nodeReferencesId(node, target.id)) {
+      refs.push(node.id);
     }
   }
   return refs;
