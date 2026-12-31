@@ -836,10 +836,13 @@ describe("palette schema validation", () => {
     expect(awaited.status).toBe("executed");
   });
 
+  const beginDraftChangedStart = (): string =>
+    beginDraft(changedFlows().map((node) => (node.id === "n1" ? { ...node, name: "Renamed start" } : node)));
+
   it("blocks draft_deploy when a required field is missing", async () => {
     const error = await expectMcpRejection(
       draftDeploy(
-        { draft_id: beginDraft(), ownerClient: OWNER, note: "missing field" },
+        { draft_id: beginDraftChangedStart(), ownerClient: OWNER, note: "missing field" },
         makeDeps({ schemas: schemaFor({ inject: injectRequired, debug: debugSchema }) }),
       ),
       "ERR_SCHEMA_VALIDATION",
@@ -848,6 +851,20 @@ describe("palette schema validation", () => {
       expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(/topic/) })]),
     );
     expect(executor.calls).toHaveLength(0);
+  });
+
+  it("deploys when a required field is missing on an untouched live node", async () => {
+    const deps = makeDeps({ schemas: schemaFor({ inject: injectRequired, debug: debugSchema }) });
+    const deploy = await draftDeploy(
+      { draft_id: beginDraft(), ownerClient: OWNER, note: "pre-existing gap" },
+      deps,
+    );
+    expect(deploy.status).toBe("pending");
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("executed");
   });
 
   it("re-validates with schemas at await_deploy", async () => {

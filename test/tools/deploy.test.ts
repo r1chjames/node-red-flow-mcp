@@ -572,7 +572,7 @@ describe("draft validation parity", () => {
     const draftId = draftStore.begin({
       owner: { client: OWNER, tier: "deploy" },
       base_rev: BASE_REV,
-      flows: baseFlows(),
+      flows: baseFlows().map((node) => (node.id === "n1" ? { ...node, name: "Renamed start" } : node)),
       description: "parity",
     }).draft_id;
     const { client } = await connect(DEPLOY_IDENTITY, baseOptions({ schemas: requiredInjectSchemas }));

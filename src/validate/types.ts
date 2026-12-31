@@ -44,7 +44,8 @@ export type WarningCode =
   | "context_store_unqualified"
   | "hardware_tab_missing_catch"
   | "overlapping_coords"
-  | "duplicate_mqtt_subscription";
+  | "duplicate_mqtt_subscription"
+  | "pre_existing_error";
 
 export interface ValidationError {
   code: ErrorCode;

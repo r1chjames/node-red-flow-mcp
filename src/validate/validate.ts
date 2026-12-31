@@ -253,6 +253,48 @@ function isProtectedStoreCount(options: ValidateOptions): boolean {
   return (stores.global?.length ?? 0) + (stores.flow?.length ?? 0) > 1;
 }
 
+/** Stable JSON for comparing one node between the draft and the live base. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+
+/**
+ * Errors on a node the draft leaves identical to the live base become warnings: a
+ * live instance must not be blocked from deploying other changes by a problem
+ * that already exists on an untouched node.
+ */
+function demotePreExistingErrors(
+  errors: ValidationError[],
+  warnings: ValidationWarning[],
+  flows: NodeRedNode[],
+  base: NodeRedNode[],
+): ValidationError[] {
+  const baseJson = new Map(base.map((node) => [node.id, canonicalJson(node)] as const));
+  const draftJson = new Map(flows.map((node) => [node.id, canonicalJson(node)] as const));
+  return errors.filter((error) => {
+    const nodeId = error.node_id;
+    if (nodeId === undefined) return true;
+    const before = baseJson.get(nodeId);
+    if (before === undefined || draftJson.get(nodeId) !== before) return true;
+    warnings.push({
+      code: "pre_existing_error",
+      message: `${error.message} (already present on untouched live node '${nodeId}')`,
+      node_id: nodeId,
+      ...(error.field !== undefined ? { field: error.field } : {}),
+      original_code: error.code,
+    });
+    return false;
+  });
+}
+
 export function validateDraft(draft: DraftInput, options: ValidateOptions = {}): ValidateResult {
   const flows = draft.flows;
   const base = options.base_flows ?? [];
@@ -688,8 +730,10 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
     });
   }
 
+  const blocking =
+    options.base_flows === undefined ? errors : demotePreExistingErrors(errors, warnings, flows, base);
   const blast_radius = computeBlastRadius(draft, options);
-  return { ok: errors.length === 0, errors, warnings, blast_radius };
+  return { ok: blocking.length === 0, errors: blocking, warnings, blast_radius };
 }
 
 function checkConfigRef(
