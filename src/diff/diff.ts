@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NodeRedNode } from "../nodered/types.js";
 import { canonicalJson } from "../chit/client.js";
+import { redactSecrets, redactString } from "../sensitive.js";
 import { unifiedDiff } from "./unified.js";
 
 export const CONFIG_FLOW_ID = "__config__";
@@ -178,14 +179,18 @@ function fieldChanges(liveNode: NodeRedNode, draftNode: NodeRedNode): FieldChang
     if (deepEqual(before, after)) continue;
     const change: FieldChange = {
       field: key,
-      before: cloneValue(before),
-      after: cloneValue(after),
+      before: redactSecrets(cloneValue(before), key),
+      after: redactSecrets(cloneValue(after), key),
     };
     if (CODE_BODY_FIELDS.has(key) && typeof before === "string" && typeof after === "string") {
-      change.diff = unifiedDiff(before, after, {
-        fromLabel: `${draftNode.id}.${key} (live)`,
-        toLabel: `${draftNode.id}.${key} (draft)`,
-      });
+      // Diff the real bodies, then redact the rendered text so secrets never reach output
+      // while the code change itself stays visible.
+      change.diff = redactString(
+        unifiedDiff(before, after, {
+          fromLabel: `${draftNode.id}.${key} (live)`,
+          toLabel: `${draftNode.id}.${key} (draft)`,
+        }),
+      );
     }
     fields.push(change);
   }
@@ -248,7 +253,7 @@ export function computeDraftDiff(
         id,
         type: draftNode.type,
         ...(name !== undefined ? { name } : {}),
-        node: cloneValue(draftNode) as NodeRedNode,
+        node: redactSecrets(cloneValue(draftNode)) as NodeRedNode,
       });
     } else if (liveNode !== undefined && draftNode === undefined) {
       const entry = accumulatorFor(flowKeyOf(liveNode));
@@ -257,7 +262,7 @@ export function computeDraftDiff(
         id,
         type: liveNode.type,
         ...(name !== undefined ? { name } : {}),
-        node: cloneValue(liveNode) as NodeRedNode,
+        node: redactSecrets(cloneValue(liveNode)) as NodeRedNode,
       });
     } else if (liveNode !== undefined && draftNode !== undefined) {
       const fields = [

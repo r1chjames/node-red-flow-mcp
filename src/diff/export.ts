@@ -1,6 +1,7 @@
 import type { Draft } from "../draft/types.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
+import { redactSecrets } from "../sensitive.js";
 import { deepStripCredentials } from "./diff.js";
 
 export interface DraftExportResult {
@@ -125,7 +126,7 @@ export function buildDraftExport(draft: Draft, flowId?: string): DraftExportResu
   }
 
   const flows = [...selected.values()]
-    .map((node) => deepStripCredentials(node) as NodeRedNode)
+    .map((node) => redactSecrets(deepStripCredentials(node)) as NodeRedNode)
     .sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
 
   return {

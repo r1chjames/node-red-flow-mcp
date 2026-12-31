@@ -161,6 +161,14 @@ Tools return compact structured views by default and full JSON only when asked.
 | `get_diagnostics`   | `read` | —                                    | `/diagnostics` payload (versions, memory, OS, runtime info)                                                            |
 | `get_runtime_state` | `read` | —                                    | Flow state (`start` / `stop` / `safe`) and live `rev`                                                                  |
 
+Read tools (`get_node`, `get_flow`, `search`, `get_context`, `get_settings`, `get_debug`,
+`draft_diff`, `draft_export`) return the placeholder `[redacted]` for values that look like
+secrets: sensitive field names (password, token, auth, key, …), credentials embedded in URLs,
+and sensitive query parameters. A node value containing `[redacted]` fails validation, so the
+placeholder can never be deployed — supply the real value instead. Secrets constructed inside
+a function body (for example a password string literal assigned in `func`) cannot be detected
+and are returned as written.
+
 ### Diagnose & Verify
 
 | Tool             | Tier    | Key inputs                           | Returns / behaviour                                                                      |

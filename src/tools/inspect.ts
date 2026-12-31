@@ -5,7 +5,7 @@ import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "..
 import { McpError, isMcpError } from "../errors.js";
 import { NodeRedClient, UpstreamError } from "../nodered/client.js";
 import type { NodeRedNode } from "../nodered/types.js";
-import { SENSITIVE_KEY } from "../sensitive.js";
+import { redactSecrets } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 
 export interface InspectToolsOptions {
@@ -447,24 +447,6 @@ function searchRegexInWorker(
   });
 }
 
-const CREDENTIAL_URL = /([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi;
-
-function redactSecrets(value: unknown, key?: string): unknown {
-  if (key !== undefined && SENSITIVE_KEY.test(key)) return "[redacted]";
-  if (Array.isArray(value)) return value.map((item) => redactSecrets(item));
-  if (typeof value === "string") {
-    return value.replace(CREDENTIAL_URL, "$1[redacted]@");
-  }
-  if (value !== null && typeof value === "object") {
-    const copy: Record<string, unknown> = {};
-    for (const [entryKey, entryValue] of Object.entries(value)) {
-      copy[entryKey] = redactSecrets(entryValue, entryKey);
-    }
-    return copy;
-  }
-  return value;
-}
-
 export function registerInspectTools(
   registrar: ToolRegistrar,
   _context: ServerContext,
@@ -535,11 +517,11 @@ export function registerInspectTools(
 
         if (format === "json") {
           return {
-            flow: deepStripCredentials(flow),
+            flow: redactSecrets(deepStripCredentials(flow)),
             format,
             nodes: [...members]
               .sort((a, b) => a.id.localeCompare(b.id))
-              .map((node) => deepStripCredentials(node)),
+              .map((node) => redactSecrets(deepStripCredentials(node))),
           };
         }
         const edges = collectEdges(members);
@@ -562,7 +544,7 @@ export function registerInspectTools(
           id: node.id,
           type: node.type,
           ...(typeof node.name === "string" && node.name !== "" ? { name: node.name } : {}),
-          key: keyConfig(node),
+          key: redactSecrets(keyConfig(node)),
           in: incoming.get(node.id) ?? [],
           out: portTargets(node).map((targets, port) => ({ port, to: targets })),
         }));
@@ -606,7 +588,7 @@ export function registerInspectTools(
           ...(flowId ? { flow: { id: flowId, label: flow?.label ?? flow?.name ?? flowId } } : {}),
           ...(isDisabled(node) ? { disabled: true } : {}),
           credentials_set: credentialFlags(node),
-          config: stripCredentials(node),
+          config: redactSecrets(stripCredentials(node)),
           in_wires: incoming,
           out_wires: portTargets(node).map((targets, port) => ({ port, to: targets })),
           referenced_configs: referenced,
@@ -635,7 +617,11 @@ export function registerInspectTools(
             type: args.type ?? null,
             flow: args.flow ?? null,
           });
-          return { query: args.query, count: matches.length, matches };
+          return {
+            query: args.query,
+            count: matches.length,
+            matches: redactSecrets(matches) as Array<Record<string, unknown>>,
+          };
         }
         const matcher = buildSubstringMatcher(args.query);
         const matches: Array<Record<string, unknown>> = [];
@@ -661,7 +647,11 @@ export function registerInspectTools(
             snippets,
           });
         }
-        return { query: args.query, count: matches.length, matches };
+        return {
+          query: args.query,
+          count: matches.length,
+          matches: redactSecrets(matches) as Array<Record<string, unknown>>,
+        };
       }),
   );
 
@@ -714,7 +704,7 @@ export function registerInspectTools(
           scope: args.scope,
           ...(args.id ? { id: args.id } : {}),
           ...(args.key ? { key: args.key } : {}),
-          value,
+          value: redactSecrets(value, args.key),
         };
       }),
   );

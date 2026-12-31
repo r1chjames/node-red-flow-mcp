@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { CommsRingBuffer, CommsEvent } from "../comms/buffer.js";
 import { CommsAuthError, CommsClient, commsUrlFromBaseUrl, type CommsState } from "../comms/client.js";
 import { McpError, isMcpError } from "../errors.js";
+import { redactSecrets } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 
 export interface CommsClientLike {
@@ -197,7 +198,7 @@ function stringProp(data: Record<string, unknown>, key: string): Record<string, 
 
 function debugEventView(event: CommsEvent): Record<string, unknown> {
   const { data } = event;
-  return {
+  const view = {
     timestamp: new Date(event.timestamp).toISOString(),
     topic: event.topic,
     ...stringProp(data, "id"),
@@ -208,16 +209,18 @@ function debugEventView(event: CommsEvent): Record<string, unknown> {
     ...(data.level !== undefined ? { level_value: data.level } : {}),
     msg: data.msg,
   };
+  return redactSecrets(view) as Record<string, unknown>;
 }
 
 function statusEventView(id: string, event: CommsEvent): Record<string, unknown> {
   const { data } = event;
-  return {
+  const view = {
     id,
     ...(typeof data.z === "string" ? { flow: data.z } : {}),
     status: data.status,
     timestamp: new Date(event.timestamp).toISOString(),
   };
+  return redactSecrets(view) as Record<string, unknown>;
 }
 
 export function registerCommsTools(

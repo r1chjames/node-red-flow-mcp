@@ -1,6 +1,7 @@
 import { parse } from "acorn";
 import type { ErrorCode } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
+import { findRedactedPlaceholder, REDACTED } from "../sensitive.js";
 import { computeBlastRadius, isConfigNode, isStructuralNode, schemaLookup } from "./blast.js";
 import { checkJsonata } from "./jsonata.js";
 import type {
@@ -346,6 +347,15 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
 
   // Structural checks: unknown type, subflow instance, z parent, wires targets/ports.
   for (const node of flows) {
+    const placeholderPath = findRedactedPlaceholder(node);
+    if (placeholderPath !== undefined) {
+      errors.push({
+        code: "ERR_SCHEMA_VALIDATION",
+        message: `Node '${node.id}' field '${placeholderPath}' contains the redaction placeholder '${REDACTED}'; supply the real value`,
+        node_id: node.id,
+        field: placeholderPath,
+      });
+    }
     const schema = schemaFor(node.type);
 
     if (node.type.startsWith("subflow:")) {
