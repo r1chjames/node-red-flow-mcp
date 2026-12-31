@@ -1,4 +1,5 @@
 import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
+import { nodeReferencesId } from "../references.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type {
   BlastRadius,
@@ -152,6 +153,41 @@ export function computeBlastRadius(draft: DraftInput, options: ValidateOptions =
     const cur = byId.get(id);
     const old = baseById.get(id);
     if (cur && old && cur.z !== old.z) parentChanged = true;
+  }
+
+  const pending: string[] = [];
+  const resolvedConfigs = new Set<string>();
+  for (const id of touched_node_ids) {
+    const node = byId.get(id) ?? baseById.get(id);
+    if (node && isConfigNode(node, lookup(node.type))) {
+      resolvedConfigs.add(id);
+      pending.push(id);
+    }
+  }
+  while (pending.length > 0) {
+    const targetId = pending.shift() as string;
+    for (const node of [...flows, ...base]) {
+      if (node.id === targetId) continue;
+      if (isStructuralNode(node.type)) continue;
+      if (!nodeReferencesId(node, targetId)) continue;
+      const parentId = typeof node.z === "string" && node.z !== "" ? node.z : undefined;
+      if (parentId) {
+        const parent = byId.get(parentId) ?? baseById.get(parentId);
+        if (parent?.type === "tab") {
+          touchedTabIds.add(parentId);
+        } else if (parent?.type === "subflow") {
+          touchedSubflowDefs.add(parentId);
+          memberOfSubflow = true;
+        }
+      }
+      if (!resolvedConfigs.has(node.id)) {
+        const candidate = byId.get(node.id) ?? baseById.get(node.id) ?? node;
+        if (isConfigNode(candidate, lookup(candidate.type))) {
+          resolvedConfigs.add(node.id);
+          pending.push(node.id);
+        }
+      }
+    }
   }
 
   const touched_tabs = [...touchedTabIds]
