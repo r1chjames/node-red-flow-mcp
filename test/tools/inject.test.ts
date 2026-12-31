@@ -603,7 +603,8 @@ describe("rollback tool", () => {
       .split("\n")
       .map((line) => JSON.parse(line) as { tool: string; outcome: string; tier: string });
     const recorded = entries.filter((entry) => entry.tool === "rollback");
-    expect(recorded).toHaveLength(1);
-    expect(recorded[0]).toMatchObject({ outcome: "ERR_PROTECTED_FLOW", tier: "deploy" });
+    expect(recorded).toHaveLength(2);
+    expect(recorded[0]).toMatchObject({ outcome: "intent", tier: "deploy" });
+    expect(recorded[1]).toMatchObject({ outcome: "ERR_PROTECTED_FLOW", tier: "deploy" });
   });
 });

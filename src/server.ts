@@ -29,6 +29,8 @@ export const SERVER_VERSION = pkg.version;
 
 export const STDIO_IDENTITY: ClientIdentity = { client: "stdio", tier: "read" };
 
+const WRITE_TIERS = new Set<Tier>(["deploy", "admin"]);
+
 export interface ServerContext {
   identity: ClientIdentity;
   audit: AuditLog;
@@ -58,7 +60,27 @@ export interface TieredToolDefinition {
 }
 
 function resultOutcome(result: CallToolResult): string {
-  if (!result.isError) return "ok";
+  if (!result.isError) {
+    // A deploy that settles as failed is a successful call but not an ok outcome.
+    const text = result.content?.find((item) => item.type === "text");
+    if (text && text.type === "text") {
+      try {
+        const parsed: unknown = JSON.parse(text.text);
+        // Only a settled deploy result carries both deploy_id and status.
+        if (
+          typeof parsed === "object" &&
+          parsed !== null &&
+          (parsed as { status?: unknown }).status === "failed" &&
+          "deploy_id" in parsed
+        ) {
+          return "failed";
+        }
+      } catch {
+        // Non-JSON success content still records as ok.
+      }
+    }
+    return "ok";
+  }
   const firstText = result.content?.find((item) => item.type === "text");
   if (!firstText || firstText.type !== "text") return "error";
   try {
@@ -95,6 +117,32 @@ function registerTieredTool(
     let result: CallToolResult | undefined;
     let thrown: unknown;
     let didThrow = false;
+    // deploy/admin writes record an intent first and refuse if the audit log is
+    // unavailable, so even a crash or kill during the call still leaves a trace.
+    const runHandler = async (handlerArgs: Record<string, unknown>): Promise<void> => {
+      if (WRITE_TIERS.has(definition.tier)) {
+        try {
+          context.audit.record({
+            caller: context.identity.client,
+            tier: context.identity.tier,
+            tool: definition.name,
+            args,
+            argsHash,
+            outcome: "intent",
+          });
+        } catch {
+          outcome = "audit_unavailable";
+          result = errorResult({
+            error: "audit_unavailable",
+            tool: definition.name,
+            message: `audit log unavailable: refusing ${definition.tier} tool "${definition.name}"`,
+          });
+          return;
+        }
+      }
+      result = await shutdown.track(Promise.resolve(definition.handler(handlerArgs, context)));
+      outcome = resultOutcome(result);
+    };
 
     try {
       context.registry.require(definition.name, context.identity.tier);
@@ -115,12 +163,10 @@ function registerTieredTool(
             issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
           });
         } else {
-          result = await shutdown.track(Promise.resolve(definition.handler(parsed.data, context)));
-          outcome = resultOutcome(result);
+          await runHandler(parsed.data);
         }
       } else {
-        result = await shutdown.track(Promise.resolve(definition.handler(args, context)));
-        outcome = resultOutcome(result);
+        await runHandler(args);
       }
     } catch (err) {
       if (err instanceof TierForbiddenError) {
@@ -252,6 +298,18 @@ async function handle(
 
   const identity = clients.authorizeRequest(req);
   if (!identity) {
+    // Rejected authentication is recorded, with no token material in the record.
+    try {
+      audit.record({
+        caller: "unauthenticated",
+        tier: "none",
+        tool: "http",
+        args: {},
+        outcome: "unauthorized",
+      });
+    } catch (err) {
+      console.error("node-red-flow-mcp: audit write failed:", err);
+    }
     res
       .writeHead(401, {
         "content-type": "application/json",
