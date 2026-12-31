@@ -53,6 +53,7 @@ const SECRET_VALUES = [
   "p@ss",
   "ss@host",
   "x:secret@h2",
+  "QUERY-SECRET",
 ];
 
 const settingsPayload = {
@@ -72,6 +73,7 @@ const settingsPayload = {
     urlWithPrefix: "primary=postgres://u:secret@h/db",
     twoUrls: "postgres://u:secret@h/db mysql://x:secret@h2/db",
     atInUserinfo: "postgres://user:p@ss@host/db",
+    signedUrl: "https://h/p?token=QUERY-SECRET&page=2",
     safeValue: "ok",
   },
   editorTheme: { projects: { enabled: false } },
@@ -615,6 +617,7 @@ describe("get_settings", () => {
       urlWithPrefix: "primary=postgres://[redacted]@h/db",
       twoUrls: "postgres://[redacted]@h/db mysql://[redacted]@h2/db",
       atInUserinfo: "postgres://[redacted]@host/db",
+      signedUrl: "https://h/p?token=[redacted]&page=2",
       safeValue: "ok",
     });
     expect(settings.adminAuth).toBe("[redacted]");
@@ -739,5 +742,103 @@ describe("error surfacing", () => {
     const result = await callTool(client, "list_flows");
     expect(result.isError).toBe(true);
     expect(result.text).toContain("NODERED_TOKEN");
+  });
+});
+
+describe("read redaction", () => {
+  const SECRETS = [
+    "svc-user",
+    "svc-pass",
+    "URL-TOKEN",
+    "FIELD-PASSWORD",
+    "HEADER-SECRET",
+    "fn-pass",
+    "FN-QUERY-KEY",
+    "CTX-TOKEN",
+    "ctx-pass",
+    "CTX-API-SECRET",
+  ];
+
+  function leakingHandler(): MockHandler {
+    const base = standardHandler({
+      rev: fixture.rev,
+      flows: [
+        ...fixture.flows,
+        { id: "tab_leak", type: "tab", label: "Leaky" },
+        {
+          id: "n_http",
+          type: "http request",
+          z: "tab_leak",
+          name: "Call API",
+          url: "https://svc-user:svc-pass@api.example.com/v1?token=URL-TOKEN&page=2",
+          password: "FIELD-PASSWORD",
+          headers: { authorization: "Bearer HEADER-SECRET", "x-trace": "trace-1" },
+          func: 'const u = "https://fn-user:fn-pass@fn.example.com/x?api_key=FN-QUERY-KEY";\nreturn msg;',
+          wires: [],
+        },
+      ],
+    });
+    return (req) => {
+      if (req.path === "/context/global/endpoint") {
+        return { body: JSON.stringify("https://ctx-user:ctx-pass@ctx.example.com/x?token=CTX-TOKEN") };
+      }
+      if (req.path === "/context/node/n_eval/apiKey") {
+        return { body: JSON.stringify("CTX-API-SECRET") };
+      }
+      return base(req);
+    };
+  }
+
+  it("get_node redacts URL credentials, query tokens and sensitive field names", async () => {
+    const { client } = await connect(leakingHandler());
+    const node = await callTool(client, "get_node", { id: "n_http" });
+    expect(node.isError).toBe(false);
+    expect(node.json.config).toMatchObject({
+      url: "https://[redacted]@api.example.com/v1?token=[redacted]&page=2",
+      password: "[redacted]",
+      headers: { authorization: "[redacted]", "x-trace": "trace-1" },
+    });
+    expect(String((node.json.config as Record<string, unknown>).func)).toContain(
+      "https://[redacted]@fn.example.com/x?api_key=[redacted]",
+    );
+    for (const secret of SECRETS) expect(node.text).not.toContain(secret);
+  });
+
+  it("get_flow redacts json and outline config values", async () => {
+    const { client } = await connect(leakingHandler());
+    const json = await callTool(client, "get_flow", { id: "tab_leak", format: "json" });
+    expect(json.isError).toBe(false);
+    for (const secret of SECRETS) expect(json.text).not.toContain(secret);
+    expect(json.text).toContain("https://[redacted]@api.example.com/v1?token=[redacted]&page=2");
+
+    const outline = await callTool(client, "get_flow", { id: "tab_leak" });
+    expect(outline.isError).toBe(false);
+    const entry = (outline.json.nodes as Array<Record<string, unknown>>).find((n) => n.id === "n_http");
+    expect((entry?.key as Record<string, unknown>).url).toBe(
+      "https://[redacted]@api.example.com/v1?token=[redacted]&page=2",
+    );
+  });
+
+  it("search redacts snippets for substring and regex queries", async () => {
+    const { client } = await connect(leakingHandler());
+    const substring = await callTool(client, "search", { query: "fn.example.com" });
+    expect(substring.isError).toBe(false);
+    expect(substring.text).toContain("[redacted]");
+    for (const secret of SECRETS) expect(substring.text).not.toContain(secret);
+
+    const regex = await callTool(client, "search", { query: "/fn\\.example\\.com/" });
+    expect(regex.isError).toBe(false);
+    expect(regex.text).toContain("[redacted]");
+    for (const secret of SECRETS) expect(regex.text).not.toContain(secret);
+  });
+
+  it("get_context redacts URL credentials and sensitive context keys", async () => {
+    const { client } = await connect(leakingHandler());
+    const endpoint = await callTool(client, "get_context", { scope: "global", key: "endpoint" });
+    expect(endpoint.isError).toBe(false);
+    expect(endpoint.json.value).toBe("https://[redacted]@ctx.example.com/x?token=[redacted]");
+    const apiKey = await callTool(client, "get_context", { scope: "node", id: "n_eval", key: "apiKey" });
+    expect(apiKey.isError).toBe(false);
+    expect(apiKey.json.value).toBe("[redacted]");
   });
 });

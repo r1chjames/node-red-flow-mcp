@@ -22,6 +22,7 @@ describe("src/validate purity", () => {
           spec === "../references.js" ||
           spec === "../config/protected.js" ||
           spec === "../nodered/types.js" ||
+          spec === "../sensitive.js" ||
           spec.startsWith("./");
         expect(allowed, `${file} imports ${spec}`).toBe(true);
       }

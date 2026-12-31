@@ -283,6 +283,30 @@ describe("get_debug filtering", () => {
     expect(result.isError).toBe(true);
     expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
   });
+
+  it("redacts URL credentials, query tokens and sensitive msg fields", async () => {
+    const { client: fake, push } = makeClient();
+    push(
+      "debug",
+      "debug/n1",
+      { id: "n1", msg: "failed POST https://svc:pass@api.example.com/x?token=DBG-TOKEN" },
+      1_000,
+    );
+    push(
+      "debug",
+      "debug/n2",
+      { id: "n2", msg: { password: "DBG-PASSWORD", note: "keep", url: "https://u:pw@h/x" } },
+      2_000,
+    );
+    const client = await connectComms(fake);
+    const result = await callTool(client, "get_debug");
+    expect(result.isError).toBe(false);
+    const events = result.json.events as Array<Record<string, unknown>>;
+    expect(events[0].msg).toBe("failed POST https://[redacted]@api.example.com/x?token=[redacted]");
+    expect(events[1].msg).toEqual({ password: "[redacted]", note: "keep", url: "https://[redacted]@h/x" });
+    for (const secret of ["svc:pass", "DBG-TOKEN", "DBG-PASSWORD", "u:pw"])
+      expect(result.text).not.toContain(secret);
+  });
 });
 
 describe("get_status", () => {
@@ -341,6 +365,22 @@ describe("get_status", () => {
     const result = await callTool(client, "get_status");
     expect(result.isError).toBe(false);
     expect(result.json).toMatchObject({ connected: true, count: 0, statuses: [] });
+  });
+
+  it("redacts URL credentials inside status objects", async () => {
+    const { client: fake, push } = makeClient();
+    push(
+      "status",
+      "status/n1",
+      { id: "n1", z: "tab_1", status: { text: "call https://u:stpass@h/x?key=ST-TOKEN", fill: "green" } },
+      1_000,
+    );
+    const client = await connectComms(fake);
+    const result = await callTool(client, "get_status");
+    expect(result.isError).toBe(false);
+    const statuses = result.json.statuses as Array<Record<string, unknown>>;
+    expect(statuses[0].status).toEqual({ text: "call https://[redacted]@h/x?key=[redacted]", fill: "green" });
+    for (const secret of ["u:stpass", "ST-TOKEN"]) expect(result.text).not.toContain(secret);
   });
 });
 

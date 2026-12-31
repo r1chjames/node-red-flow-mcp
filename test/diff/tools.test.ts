@@ -186,6 +186,71 @@ describe("draft_diff/draft_export/draft_rebase tools", () => {
     expect(exported.text).not.toContain("SECRET");
   });
 
+  it("redacts URL credentials, query tokens and sensitive fields in draft_diff and draft_export", async () => {
+    live = {
+      rev: "rev-1",
+      flows: [
+        ...baseFlows(),
+        {
+          id: "n_http",
+          type: "function",
+          z: "tab_1",
+          name: "Call API",
+          func: "return msg;",
+          url: "https://u:livepass@api.example.com/v1?token=LIVE-TOKEN&page=1",
+          password: "LIVE-FIELD",
+          outputs: 1,
+          wires: [],
+        },
+      ],
+    };
+    const { client } = await connect(AUTHOR);
+    const started = await callTool(client, "draft_begin", { flow_ids: ["tab_1"] });
+    const draftId = String(started.json.draft_id);
+    const patched = await callTool(client, "draft_patch", {
+      draft_id: draftId,
+      ops: [
+        {
+          op: "update_node",
+          id: "n_http",
+          fields: {
+            url: "https://u:draftpass@api.example.com/v2?token=DRAFT-TOKEN&page=2",
+            password: "DRAFT-FIELD",
+          },
+        },
+      ],
+    });
+    expect(patched.isError).toBe(false);
+    const detailed = await callTool(client, "draft_diff", { draft_id: draftId, format: "detailed" });
+    expect(detailed.isError).toBe(false);
+    const exported = await callTool(client, "draft_export", { draft_id: draftId, flow_id: "tab_1" });
+    expect(exported.isError).toBe(false);
+    for (const secret of [
+      "livepass",
+      "draftpass",
+      "LIVE-TOKEN",
+      "DRAFT-TOKEN",
+      "LIVE-FIELD",
+      "DRAFT-FIELD",
+    ]) {
+      expect(detailed.text).not.toContain(secret);
+      expect(exported.text).not.toContain(secret);
+    }
+    const flows = detailed.json.flows as Array<{
+      modified: Array<{
+        id: string;
+        fields: Array<{ field: string; before?: unknown; after?: unknown }>;
+      }>;
+    }>;
+    const httpNode = flows.flatMap((flow) => flow.modified).find((node) => node.id === "n_http");
+    const urlField = httpNode?.fields.find((field) => field.field === "url");
+    expect(urlField?.after).toBe("https://[redacted]@api.example.com/v2?token=[redacted]&page=2");
+    const nodes = exported.json.flows as Array<Record<string, unknown>>;
+    const exportedHttp = nodes.find((node) => node.id === "n_http");
+    expect(exportedHttp?.url).toBe("https://[redacted]@api.example.com/v2?token=[redacted]&page=2");
+    expect(exportedHttp?.password).toBe("[redacted]");
+  });
+
   it("returns ERR_STALE_REV from draft_diff when live rev moved, and rebase clears it", async () => {
     const { client } = await connect(AUTHOR);
     const started = await callTool(client, "draft_begin", { flow_ids: ["tab_1"] });

@@ -236,6 +236,22 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(executor.calls).toHaveLength(0);
   });
 
+  it("refuses a draft carrying the redaction placeholder", async () => {
+    const flows = changedFlows().map((node) =>
+      node.id === "n2" ? { ...node, url: "https://api.example.com?token=[redacted]" } : node,
+    );
+    const draftId = beginDraft(flows);
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "placeholder" }, makeDeps()),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(error.details?.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ node_id: "n2", field: "url" })]),
+    );
+    expect(readdirSync(join(tmp, "deploys"))).toHaveLength(0);
+    expect(executor.calls).toHaveLength(0);
+  });
+
   it("refuses draft_deploy when live rev differs from base_rev", async () => {
     const draftId = beginDraft();
     live = { rev: "rev-2", flows: baseFlows() };
