@@ -27,6 +27,7 @@ import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
 import type { Draft } from "../draft/types.js";
 import { McpError } from "../errors.js";
+import { shutdown } from "../shutdown.js";
 import { validateDraft } from "../validate/validate.js";
 
 export type DeploymentType = "nodes" | "flows" | "full" | "reload";
@@ -95,6 +96,7 @@ export interface DeployState {
   snapshot_id?: string;
   rev_after?: string;
   health_watch?: DeployHealthWatch;
+  health_verified?: boolean;
   error?: string;
   reason?: string;
 }
@@ -273,6 +275,7 @@ function isValidDeploy(value: unknown, expectedId: string): value is DeployState
   if (!isOptionalString(value.reason)) return false;
   if (!isOptionalString(value.snapshot_id) || !isOptionalString(value.rev_after)) return false;
   if (!isOptionalHealthWatch(value.health_watch)) return false;
+  if (value.health_verified !== undefined && typeof value.health_verified !== "boolean") return false;
   return true;
 }
 
@@ -460,6 +463,7 @@ export interface AwaitDeployResult {
   snapshot_id?: string;
   rev_after?: string;
   health_watch?: DeployHealthWatch;
+  health_verified?: boolean;
   error?: string;
   reason?: string;
 }
@@ -526,6 +530,7 @@ function settledResult(record: DeployState): AwaitDeployResult | undefined {
     ...(record.snapshot_id !== undefined ? { snapshot_id: record.snapshot_id } : {}),
     ...(record.rev_after !== undefined ? { rev_after: record.rev_after } : {}),
     ...(record.health_watch !== undefined ? { health_watch: record.health_watch } : {}),
+    ...(record.health_verified !== undefined ? { health_verified: record.health_verified } : {}),
     ...(record.error !== undefined ? { error: record.error } : {}),
   };
 }
@@ -666,7 +671,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
 
   const now = deps.now ?? Date.now;
   const pollIntervalMs = deps.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const sleep = deps.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const sleep = deps.sleep ?? ((ms: number) => shutdown.sleep(ms).then(() => undefined));
   const deadline = now() + timeoutS * 1000;
   let record = initial;
   let ticket: ApprovalTicket = {
@@ -757,7 +762,12 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
             executed_at: at,
             ...(executed?.snapshot_id !== undefined ? { snapshot_id: executed.snapshot_id } : {}),
             ...(executed?.rev_after !== undefined ? { rev_after: executed.rev_after } : {}),
-            ...(executed?.health_watch !== undefined ? { health_watch: executed.health_watch } : {}),
+            ...(executed?.health_watch !== undefined
+              ? {
+                  health_watch: executed.health_watch,
+                  health_verified: executed.health_watch.skipped !== true,
+                }
+              : {}),
           };
         } catch (error) {
           const details = error instanceof McpError ? error.details : undefined;
@@ -796,5 +806,6 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
     if (now() >= deadline) return pendingResult(record);
     const waitMs = Math.min(pollIntervalMs, Math.max(1, deadline - now()));
     await sleep(waitMs);
+    if (shutdown.shuttingDown) return pendingResult(record);
   }
 }
