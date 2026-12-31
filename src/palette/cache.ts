@@ -1,10 +1,12 @@
-import type { NodeSetInfo } from "../nodered/types.js";
+import type { NodeRedSettings, NodeSetInfo } from "../nodered/types.js";
 import { extractPalette, type NodeSchema } from "./extractor.js";
 
-/** The two Admin API calls the palette is built from. */
+/** The Admin API calls the palette is built from. */
 export interface PaletteSource {
   getNodes(): Promise<NodeSetInfo[]>;
   getNodesHtml(): Promise<string>;
+  /** Without it, or when it fails, defaults read from runtime settings stay unresolved. */
+  getSettings?(): Promise<NodeRedSettings>;
 }
 
 export interface PaletteCacheOptions {
@@ -16,6 +18,8 @@ export interface PaletteCacheOptions {
 }
 
 export const DEFAULT_PALETTE_TTL_MS = 5 * 60 * 1000;
+/** Lifetime of a palette built without settings, so a brief outage does not linger. */
+export const DEGRADED_PALETTE_TTL_MS = 10 * 1000;
 
 interface CacheEntry {
   schemas: NodeSchema[];
@@ -62,12 +66,21 @@ export class PaletteCache {
 
     const generation = this.generation;
     const promise = (async () => {
-      const [nodeSets, html] = await Promise.all([this.source.getNodes(), this.source.getNodesHtml()]);
-      const schemas = extractPalette(html, nodeSets);
+      let ttlMs = this.ttlMs;
+      const [nodeSets, html, settings] = await Promise.all([
+        this.source.getNodes(),
+        this.source.getNodesHtml(),
+        // Few types need settings, so losing them must not take down the whole palette.
+        this.source.getSettings?.().catch(() => {
+          ttlMs = Math.min(ttlMs, DEGRADED_PALETTE_TTL_MS);
+          return undefined;
+        }),
+      ]);
+      const schemas = extractPalette(html, nodeSets, settings);
       return {
         schemas,
         byType: new Map(schemas.map((schema) => [schema.type, schema])),
-        expiresAt: this.now() + this.ttlMs,
+        expiresAt: this.now() + ttlMs,
       };
     })();
     this.inflight = promise;

@@ -177,6 +177,123 @@ RED.nodes.registerType('bad-help',{category:'common',defaults:{name:{value:""}},
   });
 });
 
+describe("registerType with an identifier definition", () => {
+  const DEF = `{category:"home_assistant",inputs:1,outputs:1,defaults:{server:{value:"",type:"server",required:!0},debug:{value:!1}},credentials:{token:{type:"password"}}}`;
+  const page = (script: string): string => `<script type="text/javascript">${script}</script>`;
+  const types = (script: string): string[] => extractPalette(page(script)).map((schema) => schema.type);
+
+  it("follows a minified alias chain and reads !0 / !1 as booleans", () => {
+    const [schema] = extractPalette(
+      page(`(()=>{var Sf=${DEF},hp=Sf;var w={hp:1};w.hp;RED.nodes.registerType("api-call-service",hp)})();`),
+    );
+    expect(schema).toEqual({
+      type: "api-call-service",
+      category: "home_assistant",
+      defaults: {
+        server: { value: "", type: "config", config_type: "server", required: true },
+        debug: { value: false, type: "boolean", required: false },
+      },
+      credentials: ["token"],
+      inputs: 1,
+      outputs: { dynamic: false, count: 1 },
+    });
+  });
+
+  it.each([
+    ["mutated member", `var d=${DEF};d.inputs=0;RED.nodes.registerType("x",d)`],
+    ["mutated through its first name", `var a=${DEF},d=a;delete a.defaults;RED.nodes.registerType("x",d)`],
+    ["passed to a function", `var d=${DEF};Object.assign(d,extra);RED.nodes.registerType("x",d)`],
+    ["captured by shorthand", `var d=${DEF};mutate({d});RED.nodes.registerType("x",d)`],
+    ["reassigned", `var d=${DEF};d=other;RED.nodes.registerType("x",d)`],
+    ["declared twice", `var d=${DEF};var d=${DEF};RED.nodes.registerType("x",d)`],
+    ["shadowed by a parameter", `var d=${DEF};(function(d){RED.nodes.registerType("x",d)})(other)`],
+    ["out of scope", `{let d=${DEF}}RED.nodes.registerType("x",d)`],
+    ["self-referential", `var d=d;RED.nodes.registerType("x",d)`],
+    ["circular", `var a=d,d=a;RED.nodes.registerType("x",d)`],
+    ["undeclared", `RED.nodes.registerType("x",d)`],
+    ["computed", `var d=make();RED.nodes.registerType("x",d)`],
+    [
+      "definition with an inherited prototype",
+      `var d={__proto__:base,inputs:1};RED.nodes.registerType("x",d)`,
+    ],
+    ["numeric default key", `var d={defaults:{0:{value:1}}};RED.nodes.registerType("x",d)`],
+    ["definition spread", `var d={...base,inputs:1};RED.nodes.registerType("x",d)`],
+    ["defaults spread", `var d={defaults:{...base}};RED.nodes.registerType("x",d)`],
+    ["defaults by reference", `var d={defaults:base};RED.nodes.registerType("x",d)`],
+    ["computed credential key", `var d={credentials:{[k]:{}}};RED.nodes.registerType("x",d)`],
+    ["inputs by reference", `var d={inputs:n,outputs:1};RED.nodes.registerType("x",d)`],
+    ["outputs by reference", `var d={inputs:1,outputs:n};RED.nodes.registerType("x",d)`],
+    ["string port counts", `var d={inputs:"1",outputs:"1"};RED.nodes.registerType("x",d)`],
+    [
+      "default output count by reference",
+      `var d={inputs:1,outputs:1,defaults:{outputs:{value:n}}};RED.nodes.registerType("x",d)`,
+    ],
+    ["category by reference", `var d={category:c};RED.nodes.registerType("x",d)`],
+    ["field by reference", `var d={defaults:{a:f}};RED.nodes.registerType("x",d)`],
+    ["field type by reference", `var d={defaults:{a:{value:"",type:T}}};RED.nodes.registerType("x",d)`],
+    [
+      "field required by reference",
+      `var d={defaults:{a:{value:"",required:r}}};RED.nodes.registerType("x",d)`,
+    ],
+    ["field spread", `var d={defaults:{a:{...base}}};RED.nodes.registerType("x",d)`],
+  ])("leaves the type unknown when the definition is %s", (_name, script) => {
+    expect(types(script)).toEqual([]);
+  });
+
+  it("resolves RED.settings.get defaults from runtime settings, numbers and booleans only", () => {
+    const html = page(
+      `var d={defaults:{version:{value:RED.settings.get("xVersion",0)}}};RED.nodes.registerType("x",d)`,
+    );
+    const version = (settings?: Record<string, unknown>) =>
+      extractPalette(html, [], settings)[0].defaults.version;
+    const unresolved = { value: null, type: "expression", required: false, unresolved: true };
+    expect(version({ xVersion: 7 })).toEqual({ value: 7, type: "number", required: false });
+    expect(version()).toEqual(unresolved);
+    expect(version({ xVersion: "secret" })).toEqual(unresolved);
+  });
+
+  it("flags a config reference whose default cannot be determined", () => {
+    const html = page(`var d={defaults:{server:{value:pick(),type:"server"}}};RED.nodes.registerType("x",d)`);
+    expect(extractPalette(html)[0].defaults.server).toEqual({
+      value: null,
+      type: "config",
+      config_type: "server",
+      required: false,
+      unresolved: true,
+    });
+  });
+
+  it("never copies a setting whose name looks secret", () => {
+    const html = page(
+      `var d={defaults:{pin:{value:RED.settings.get("alarmPassword",0)}}};RED.nodes.registerType("x",d)`,
+    );
+    expect(extractPalette(html, [], { alarmPassword: 123456 })[0].defaults.pin).toEqual({
+      value: null,
+      type: "expression",
+      required: false,
+      unresolved: true,
+    });
+  });
+
+  it("flags by-reference defaults, but not undefined ones or inline definitions", () => {
+    const def = `{defaults:{a:{value:list},b:{value:void 0},c:{value:undefined}}}`;
+    const plain = { value: null, type: "expression", required: false };
+    const viaVariable = extractPalette(page(`var list=[1],d=${def};RED.nodes.registerType("x",d)`));
+    expect(viaVariable[0].defaults).toEqual({ a: { ...plain, unresolved: true }, b: plain, c: plain });
+    const inline = extractPalette(page(`var list=[1];RED.nodes.registerType("x",${def})`));
+    expect(inline[0].defaults).toEqual({ a: plain, b: plain, c: plain });
+  });
+
+  it("allows comments before the definition when acorn rejects the script", () => {
+    const script = `RED.nodes.registerType("x", /* a *//* b */ // c\n {inputs:1});var = ;`;
+    expect(types(script)).toEqual(["x"]);
+  });
+
+  it("does not borrow an unrelated object when acorn rejects the script", () => {
+    expect(types(`RED.nodes.registerType("x",d);var other={inputs:3};var = ;`)).toEqual([]);
+  });
+});
+
 describe("helpSummary", () => {
   it("returns undefined for empty help and decodes numeric entities", () => {
     expect(helpSummary("<p>   </p><p> </p>")).toBeUndefined();

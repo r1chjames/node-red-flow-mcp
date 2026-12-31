@@ -1042,6 +1042,42 @@ describe("draft_patch MCP tool", () => {
     expect(missing.json.code).toBe("ERR_DRAFT_EXPIRED");
   });
 
+  it("fills a settings-backed version from the runtime and refuses to omit it when unavailable", async () => {
+    const add = async (settings: Record<string, unknown>, fields: Record<string, unknown> = {}) => {
+      const { client } = await connect(STAGE, {
+        store,
+        client: {
+          getFlows: async () => structuredClone(fixture),
+          getNodes: async () => [],
+          getNodesHtml: async () =>
+            `<script>var d={inputs:1,outputs:1,defaults:{version:{value:RED.settings.get("haVersion",0)}}};RED.nodes.registerType("ha",d)</script>`,
+          getSettings: async () => settings,
+        },
+      });
+      const started = await callTool(client, "draft_begin", { flow_ids: ["tab_heating"] });
+      const draftId = String(started.json.draft_id);
+      const patched = await callTool(client, "draft_patch", {
+        draft_id: draftId,
+        ops: [{ op: "add_node", ref: "$ha", z: "tab_heating", type: "ha", fields }],
+      });
+      return { draftId, patched };
+    };
+
+    const resolved = await add({ haVersion: 7 });
+    expect(resolved.patched.isError).toBe(false);
+    expect(nodeById(store.get(resolved.draftId, "author-a"), refToId(resolved.draftId, "$ha"))).toMatchObject(
+      {
+        version: 7,
+      },
+    );
+
+    const missing = await add({});
+    expect(missing.patched.isError).toBe(true);
+    expect(missing.patched.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(JSON.stringify(missing.patched.json)).toContain("version");
+    expect((await add({}, { version: null })).patched.isError).toBe(false);
+  });
+
   it("uses the injected client for the palette when schemas are not provided", async () => {
     const html = readFileSync(new URL("../fixtures/palette/nodes.html", import.meta.url), "utf8");
     const nodeSets = JSON.parse(

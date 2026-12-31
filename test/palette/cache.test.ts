@@ -1,7 +1,12 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { NodeSetInfo } from "../../src/nodered/types.js";
-import { DEFAULT_PALETTE_TTL_MS, PaletteCache, type PaletteSource } from "../../src/palette/cache.js";
+import {
+  DEFAULT_PALETTE_TTL_MS,
+  DEGRADED_PALETTE_TTL_MS,
+  PaletteCache,
+  type PaletteSource,
+} from "../../src/palette/cache.js";
 
 const html = readFileSync(new URL("../fixtures/palette/nodes.html", import.meta.url), "utf8");
 const nodeSets = JSON.parse(
@@ -94,6 +99,27 @@ describe("PaletteCache", () => {
     expect((await pendingGet)?.type).toBe("inject");
     expect(await pendingListAgain).toEqual(schemas);
     expect(source.calls).toBe(1);
+  });
+
+  it("serves the palette without runtime settings, but retries them soon", async () => {
+    let tick = 0;
+    let settingsCalls = 0;
+    const source: PaletteSource = {
+      getNodes: async () => nodeSets,
+      getNodesHtml: async () => html,
+      getSettings: async () => {
+        settingsCalls += 1;
+        throw new Error("forbidden");
+      },
+    };
+    const cache = new PaletteCache({ source, now: () => tick });
+    expect(await cache.get("inject")).toBeDefined();
+    tick = DEGRADED_PALETTE_TTL_MS - 1;
+    await cache.list();
+    expect(settingsCalls).toBe(1);
+    tick = DEGRADED_PALETTE_TTL_MS;
+    await cache.list();
+    expect(settingsCalls).toBe(2);
   });
 
   it("does not cache failures and retries on the next call", async () => {

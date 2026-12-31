@@ -1,5 +1,6 @@
 import { parse } from "acorn";
 import type { NodeSetInfo } from "../nodered/types.js";
+import { SENSITIVE_KEY } from "../sensitive.js";
 
 /** How a default value was written in the node definition. */
 export type DefaultValueType =
@@ -19,6 +20,8 @@ export interface DefaultField {
   required: boolean;
   /** Config node type when `type: "config"`, e.g. "mqtt-broker". */
   config_type?: string;
+  /** The editor would fill this field but its value could not be determined: supply it explicitly. */
+  unresolved?: true;
 }
 
 /**
@@ -97,6 +100,11 @@ function literal(node: AstNode | undefined): unknown {
       return typeof cooked === "string" ? cooked : UNKNOWN;
     }
     case "UnaryExpression": {
+      // Minified bundles write booleans as `!0` and `!1`.
+      if (node.operator === "!" && isAstNode(node.argument) && node.argument.type === "Literal") {
+        const operand = node.argument.value;
+        return operand === 0 || operand === 1 ? operand === 0 : UNKNOWN;
+      }
       if ((node.operator !== "-" && node.operator !== "+") || !isAstNode(node.argument)) return UNKNOWN;
       const operand = literal(node.argument);
       if (typeof operand !== "number") return UNKNOWN;
@@ -150,7 +158,44 @@ function valueType(value: unknown): DefaultValueType {
   }
 }
 
-function extractDefault(node: AstNode): DefaultField {
+/** Key of a `RED.settings.get("key", …)` call. */
+function settingKey(node: AstNode | undefined): string | undefined {
+  if (node?.type !== "CallExpression" || !isAstNode(node.callee)) return undefined;
+  const callee = node.callee;
+  if (callee.type !== "MemberExpression" || callee.computed === true) return undefined;
+  if (propertyKey(callee.property) !== "get" || !isAstNode(callee.object)) return undefined;
+  const owner = callee.object;
+  if (owner.type !== "MemberExpression" || owner.computed === true) return undefined;
+  if (propertyKey(owner.property) !== "settings" || !isAstNode(owner.object)) return undefined;
+  if (owner.object.type !== "Identifier" || owner.object.name !== "RED") return undefined;
+  return stringArg((node.arguments as unknown[])[0]);
+}
+
+/**
+ * Value of a `RED.settings.get("key", …)` default. Schemas reach read-tier clients, so only
+ * numbers and booleans are copied, and never from a setting `get_settings` would redact.
+ */
+function runtimeSetting(node: AstNode | undefined, settings: Record<string, unknown>): unknown {
+  const key = settingKey(node);
+  if (key === undefined || SENSITIVE_KEY.test(key) || !Object.hasOwn(settings, key)) return undefined;
+  const value = settings[key];
+  return typeof value === "number" || typeof value === "boolean" ? value : undefined;
+}
+
+interface DefaultContext {
+  /** `GET /settings` payload. */
+  settings: Record<string, unknown>;
+  /** Flag defaults that cannot be determined; off for inline definitions, which never had this. */
+  flagUnresolved: boolean;
+}
+
+function isUndefined(node: AstNode | undefined): boolean {
+  if (node === undefined) return true;
+  if (node.type === "Identifier") return node.name === "undefined";
+  return node.type === "UnaryExpression" && node.operator === "void";
+}
+
+function extractDefault(node: AstNode, context: DefaultContext): DefaultField {
   if (node.type !== "ObjectExpression") {
     const value = literal(node);
     if (value === UNKNOWN) return { value: null, type: "expression", required: false };
@@ -160,28 +205,35 @@ function extractDefault(node: AstNode): DefaultField {
   const required = literal(props.get("required")) === true;
   const configType = literal(props.get("type"));
   if (typeof configType === "string" && configType !== "") {
-    const value = literal(props.get("value"));
+    const source = props.get("value");
+    const value = literal(source);
+    const unresolved = value === UNKNOWN && context.flagUnresolved && !isUndefined(source);
     return {
       value: value === UNKNOWN ? null : value,
       type: "config",
       config_type: configType,
       required,
+      ...(unresolved ? { unresolved } : {}),
     };
   }
   const value = literal(props.get("value"));
   if (value === UNKNOWN) {
     // Runtime-computed defaults (RED.settings.functionTimeout, RED.validators, …)
     // keep the key and required flag but cannot be resolved statically.
-    return { value: null, type: "expression", required };
+    const source = props.get("value");
+    const setting = runtimeSetting(source, context.settings);
+    if (setting !== undefined) return { value: setting, type: valueType(setting), required };
+    const unresolved = context.flagUnresolved && !isUndefined(source);
+    return { value: null, type: "expression", required, ...(unresolved ? { unresolved } : {}) };
   }
   return { value, type: valueType(value), required };
 }
 
-function extractDefaults(node: AstNode | undefined): Record<string, DefaultField> {
+function extractDefaults(node: AstNode | undefined, context: DefaultContext): Record<string, DefaultField> {
   const defaults: Record<string, DefaultField> = {};
   if (!node || node.type !== "ObjectExpression") return defaults;
   for (const [key, value] of objectProps(node)) {
-    defaults[key] = extractDefault(value);
+    defaults[key] = extractDefault(value, context);
   }
   return defaults;
 }
@@ -231,7 +283,12 @@ function stringArg(node: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
-function schemaFromRegisterType(type: string, definition: AstNode, module: string | undefined): NodeSchema {
+function schemaFromRegisterType(
+  type: string,
+  definition: AstNode,
+  module: string | undefined,
+  context: DefaultContext,
+): NodeSchema {
   const props = objectProps(definition);
   const defaultsNode = props.get("defaults");
   const category = literal(props.get("category"));
@@ -240,7 +297,7 @@ function schemaFromRegisterType(type: string, definition: AstNode, module: strin
     type,
     ...(module !== undefined ? { module } : {}),
     ...(typeof category === "string" ? { category } : {}),
-    defaults: extractDefaults(defaultsNode),
+    defaults: extractDefaults(defaultsNode, context),
     credentials: extractCredentials(props.get("credentials")),
     inputs,
     outputs: extractOutputs(props.get("outputs"), defaultsNode),
@@ -248,20 +305,130 @@ function schemaFromRegisterType(type: string, definition: AstNode, module: strin
   return schema;
 }
 
+interface Binding {
+  init: AstNode;
+  /** Innermost block, function or program holding the declaration. */
+  scope: AstNode;
+}
+
+interface NameIndex {
+  /** How often each name occurs as a binding or reference (property names excluded). */
+  occurrences: Map<string, number>;
+  bindings: Map<string, Binding>;
+}
+
+const NAMED_MEMBERS = new Set(["Property", "MethodDefinition", "PropertyDefinition"]);
+
+function indexNames(program: AstNode): NameIndex {
+  const occurrences = new Map<string, number>();
+  const bindings = new Map<string, Binding>();
+  const visit = (node: unknown, scope: AstNode): void => {
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item, scope);
+      return;
+    }
+    if (!isAstNode(node)) return;
+    if (node.type === "Identifier") {
+      const name = node.name as string;
+      occurrences.set(name, (occurrences.get(name) ?? 0) + 1);
+      return;
+    }
+    if (node.type === "VariableDeclarator" && isAstNode(node.id) && node.id.type === "Identifier") {
+      if (isAstNode(node.init)) bindings.set(node.id.name as string, { init: node.init, scope });
+    }
+    const inner = /^(?:For.*Statement|BlockStatement|StaticBlock|SwitchStatement)$/.test(node.type ?? "")
+      ? node
+      : scope;
+    for (const key in node) {
+      // `a.name` and `{ name: … }` name a property, not a variable.
+      if (key === "property" && node.type === "MemberExpression" && node.computed !== true) continue;
+      if (key === "key" && NAMED_MEMBERS.has(node.type ?? "") && node.computed !== true) continue;
+      const child = node[key];
+      if (child !== null && typeof child === "object") visit(child, inner);
+    }
+  };
+  visit(program, program);
+  return { occurrences, bindings };
+}
+
+function encloses(scope: AstNode, node: AstNode): boolean {
+  return (scope.start as number) <= (node.start as number) && (node.end as number) <= (scope.end as number);
+}
+
+/**
+ * Follows `var a = {…}, b = a; registerType("t", b)` to the object literal. A name
+ * resolves only when it occurs exactly twice in the script: its one declaration and
+ * the use being followed. Any other occurrence could reassign, mutate or leak the
+ * object, so the definition is treated as unresolvable rather than guessed.
+ */
+function resolveDefinition(node: AstNode, names: NameIndex): AstNode | undefined {
+  let current = node;
+  while (current.type === "Identifier") {
+    const name = current.name as string;
+    const binding = names.bindings.get(name);
+    if (!binding || names.occurrences.get(name) !== 2 || !encloses(binding.scope, current)) return undefined;
+    current = binding.init;
+  }
+  return current.type === "ObjectExpression" && isFullyDeclared(current) ? current : undefined;
+}
+
+function hasOnlyPlainProperties(node: AstNode): boolean {
+  return (node.properties as AstNode[]).every((prop) => {
+    if (prop.type !== "Property" || prop.computed === true || prop.kind !== "init") return false;
+    const key = propertyKey(prop.key);
+    // `__proto__: base` inherits fields; `objectProps` cannot represent other key kinds.
+    return key !== undefined && key !== "__proto__";
+  });
+}
+
+/** False when any part of the definition the schema reports would have to be guessed. */
+function isFullyDeclared(definition: AstNode): boolean {
+  if (!hasOnlyPlainProperties(definition)) return false;
+  const props = objectProps(definition);
+  if (props.has("category") && literal(props.get("category")) === UNKNOWN) return false;
+  for (const key of ["inputs", "outputs"]) {
+    if (props.has(key) && numericLiteral(props.get(key)) === undefined) return false;
+  }
+  for (const section of [props.get("defaults"), props.get("credentials")]) {
+    if (section === undefined) continue;
+    if (section.type !== "ObjectExpression" || !hasOnlyPlainProperties(section)) return false;
+    for (const [name, field] of objectProps(section)) {
+      if (field.type !== "ObjectExpression" || !hasOnlyPlainProperties(field)) return false;
+      const descriptor = objectProps(field);
+      // `defaults.outputs` overrides the static port count, so it must be known too.
+      if (name === "outputs" && numericLiteral(descriptor.get("value")) === undefined) return false;
+      for (const key of ["type", "required"]) {
+        if (descriptor.has(key) && literal(descriptor.get(key)) === UNKNOWN) return false;
+      }
+    }
+  }
+  return true;
+}
+
 function schemasFromAst(
-  program: unknown,
+  program: AstNode,
   moduleAt: (offset: number) => string | undefined,
   scriptOffset: number,
+  settings: Record<string, unknown>,
 ): NodeSchema[] {
   const schemas: NodeSchema[] = [];
+  let names: NameIndex | undefined;
   walk(program, (node) => {
     if (node.type !== "CallExpression" || !isRegisterTypeCallee(node.callee)) return;
     const args = Array.isArray(node.arguments) ? (node.arguments as unknown[]) : [];
     const type = stringArg(args[0]);
-    const definition = args[1];
-    if (type === undefined || !isAstNode(definition) || definition.type !== "ObjectExpression") return;
+    let definition = args[1];
+    if (type === undefined || !isAstNode(definition)) return;
+    const flagUnresolved = definition.type === "Identifier";
+    if (definition.type === "Identifier") {
+      names ??= indexNames(program);
+      definition = resolveDefinition(definition, names);
+    }
+    if (!isAstNode(definition) || definition.type !== "ObjectExpression") return;
     const start = typeof node.start === "number" ? node.start : 0;
-    schemas.push(schemaFromRegisterType(type, definition, moduleAt(scriptOffset + start)));
+    schemas.push(
+      schemaFromRegisterType(type, definition, moduleAt(scriptOffset + start), { settings, flagUnresolved }),
+    );
   });
   return schemas;
 }
@@ -350,12 +517,12 @@ function skipRegex(text: string, start: number): number {
 // newer acorn or an error-tolerant parser if such script blocks become common.
 function schemasFromRegex(text: string, module: string | undefined): NodeSchema[] {
   const schemas: NodeSchema[] = [];
-  const call = /RED\.nodes\.registerType\s*\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,/g;
+  const call =
+    /RED\.nodes\.registerType\s*\(\s*(["'])((?:\\.|(?!\1).)*)\1\s*,(?:\s|\(|\/\/[^\n]*\n|\/\*(?:[^*]|\*(?!\/))*\*\/)*(?=\{)/g;
   let match: RegExpExecArray | null;
   while ((match = call.exec(text)) !== null) {
     const type = match[2].replace(/\\(.)/g, "$1");
-    const open = text.indexOf("{", call.lastIndex);
-    if (open === -1) continue;
+    const open = call.lastIndex;
     const close = findClosingBrace(text, open);
     if (close === -1) continue;
     const body = text.slice(open + 1, close);
@@ -545,9 +712,14 @@ function moduleByTypeFromSets(nodeSets: NodeSetInfo[]): Map<string, string> {
 /**
  * Extracts per-type schemas from the palette HTML served by `GET /nodes`
  * (Accept: text/html), using the JSON module list from `GET /nodes`
- * (Accept: application/json) to map types to their owning module.
+ * (Accept: application/json) to map types to their owning module and `GET /settings`
+ * to resolve defaults the editor reads with `RED.settings.get`.
  */
-export function extractPalette(html: string, nodeSets: NodeSetInfo[] = []): NodeSchema[] {
+export function extractPalette(
+  html: string,
+  nodeSets: NodeSetInfo[] = [],
+  settings: Record<string, unknown> = {},
+): NodeSchema[] {
   const modulesByType = moduleByTypeFromSets(nodeSets);
 
   // `getAllNodeConfigs` prefixes every node set with `<!-- --- [red-module:<id>] --- -->`.
@@ -578,7 +750,7 @@ export function extractPalette(html: string, nodeSets: NodeSetInfo[] = []): Node
     let extracted: NodeSchema[];
     try {
       const program = parse(body, { ecmaVersion: "latest", sourceType: "script" });
-      extracted = schemasFromAst(program, moduleAt, scriptOffset);
+      extracted = schemasFromAst(program as unknown as AstNode, moduleAt, scriptOffset, settings);
     } catch {
       const module = moduleAt(scriptOffset);
       extracted = schemasFromRegex(body, module);

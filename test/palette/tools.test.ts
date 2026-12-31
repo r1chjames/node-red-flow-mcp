@@ -32,6 +32,7 @@ let savedEnv: Record<string, string | undefined> = {};
 
 function nodesHandler(): MockHandler {
   return (req) => {
+    if (req.method === "GET" && req.path === "/settings") return { body: {} };
     if (req.method !== "GET" || req.path !== "/nodes") return { status: 404, body: { message: "no route" } };
     const accept = req.headers.accept;
     if (accept === "application/json") return { body: nodeSets };
