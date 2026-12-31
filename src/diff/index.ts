@@ -1,6 +1,7 @@
 export { buildDraftExport, type DraftExportResult } from "./export.js";
 export {
   computeDraftDiff,
+  credentialChangeDigest,
   CONFIG_FLOW_ID,
   deepEqual,
   deepStripCredentials,

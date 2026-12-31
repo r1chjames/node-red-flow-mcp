@@ -163,7 +163,8 @@ function changesSinceDeploy(
   targetFlows: NodeRedNode[],
   liveFlows: NodeRedNode[],
 ): { affected: AffectedNode[]; warnings: RollbackWarning[] } {
-  const diff = computeDraftDiff(targetFlows, liveFlows, "");
+  // Credentials are never posted back, so credential differences must not count as changes.
+  const diff = computeDraftDiff(stripCredentialValues(targetFlows), stripCredentialValues(liveFlows), "");
   const affected: AffectedNode[] = [];
   const warnings: RollbackWarning[] = [];
   for (const flow of diff.flows) {
@@ -270,7 +271,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
       );
     }
   }
-  const plannedDiff = computeDraftDiff(live.flows, target.flows, live.rev);
+  const plannedDiff = computeDraftDiff(stripCredentialValues(live.flows), restoreFlows, live.rev);
   const request: ApprovalRequest = {
     deploy_id: `rollback-${target.metadata.id}`,
     binding_hash: approvalBindingHash({
@@ -298,7 +299,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
     );
   }
 
-  const diff = computeDraftDiff(current.flows, target.flows, current.rev);
+  const diff = computeDraftDiff(stripCredentialValues(current.flows), restoreFlows, current.rev);
   const diffSummary = `${diff.totals.added} added, ${diff.totals.modified} modified, ${diff.totals.removed} removed`;
   const touched = touchedFromDiff(diff);
   const newlyProtected = protectedTabsOf(current.flows).filter((id) => !protectedTabs.includes(id));
