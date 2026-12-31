@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NodeRedNode } from "../nodered/types.js";
 import { canonicalJson } from "../chit/client.js";
+import { redactSecrets, redactString } from "../sensitive.js";
 import { unifiedDiff } from "./unified.js";
 
 export const CONFIG_FLOW_ID = "__config__";
@@ -168,7 +169,7 @@ function nodeName(node: NodeRedNode): string | undefined {
   return undefined;
 }
 
-function fieldChanges(liveNode: NodeRedNode, draftNode: NodeRedNode): FieldChange[] {
+function fieldChanges(liveNode: NodeRedNode, draftNode: NodeRedNode, redact: boolean): FieldChange[] {
   const keys = new Set([...Object.keys(liveNode), ...Object.keys(draftNode)]);
   const fields: FieldChange[] = [];
   for (const key of [...keys].sort()) {
@@ -178,14 +179,17 @@ function fieldChanges(liveNode: NodeRedNode, draftNode: NodeRedNode): FieldChang
     if (deepEqual(before, after)) continue;
     const change: FieldChange = {
       field: key,
-      before: cloneValue(before),
-      after: cloneValue(after),
+      before: redact ? redactSecrets(cloneValue(before), key) : cloneValue(before),
+      after: redact ? redactSecrets(cloneValue(after), key) : cloneValue(after),
     };
     if (CODE_BODY_FIELDS.has(key) && typeof before === "string" && typeof after === "string") {
-      change.diff = unifiedDiff(before, after, {
+      // Diff the real bodies, then redact the rendered text so secrets never reach output
+      // while the code change itself stays visible.
+      const diff = unifiedDiff(before, after, {
         fromLabel: `${draftNode.id}.${key} (live)`,
         toLabel: `${draftNode.id}.${key} (draft)`,
       });
+      change.diff = redact ? redactString(diff) : diff;
     }
     fields.push(change);
   }
@@ -204,7 +208,9 @@ export function computeDraftDiff(
   liveFlows: NodeRedNode[],
   draftFlows: NodeRedNode[],
   baseRev: string,
+  options: { redact?: boolean } = {},
 ): DraftDiff {
+  const redact = options.redact !== false;
   const live = stripCredentialValues(liveFlows);
   const draft = stripCredentialValues(draftFlows);
   const rawLiveById = new Map(liveFlows.map((node) => [node.id, node]));
@@ -248,7 +254,7 @@ export function computeDraftDiff(
         id,
         type: draftNode.type,
         ...(name !== undefined ? { name } : {}),
-        node: cloneValue(draftNode) as NodeRedNode,
+        node: (redact ? redactSecrets(cloneValue(draftNode)) : cloneValue(draftNode)) as NodeRedNode,
       });
     } else if (liveNode !== undefined && draftNode === undefined) {
       const entry = accumulatorFor(flowKeyOf(liveNode));
@@ -257,11 +263,11 @@ export function computeDraftDiff(
         id,
         type: liveNode.type,
         ...(name !== undefined ? { name } : {}),
-        node: cloneValue(liveNode) as NodeRedNode,
+        node: (redact ? redactSecrets(cloneValue(liveNode)) : cloneValue(liveNode)) as NodeRedNode,
       });
     } else if (liveNode !== undefined && draftNode !== undefined) {
       const fields = [
-        ...fieldChanges(liveNode, draftNode),
+        ...fieldChanges(liveNode, draftNode, redact),
         ...credentialFieldChanges(rawLiveById.get(id), rawDraftById.get(id)),
       ];
       if (fields.length === 0) continue;

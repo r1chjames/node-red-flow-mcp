@@ -106,4 +106,27 @@ describe("buildDraftExport", () => {
       expect((error as McpError).code).toBe("ERR_CONFIG_REF_MISSING");
     }
   });
+
+  it("redacts URL credentials and sensitive fields in exported nodes", () => {
+    const draft = makeDraft(["tab_a"]);
+    draft.flows = draft.flows.map((node) =>
+      node.id === "cfg_broker"
+        ? {
+            ...node,
+            url: "https://svc:exportpass@broker.example.com?token=EXPORT-TOKEN",
+            apiKey: "EXPORT-KEY",
+            headers: { authorization: "Bearer EXPORT-AUTH", "x-ok": "keep" },
+          }
+        : node,
+    );
+    const result = buildDraftExport(draft, "tab_a");
+    const serialized = JSON.stringify(result);
+    for (const secret of ["exportpass", "EXPORT-TOKEN", "EXPORT-KEY", "EXPORT-AUTH"]) {
+      expect(serialized).not.toContain(secret);
+    }
+    const broker = result.flows.find((node) => node.id === "cfg_broker") as Record<string, unknown>;
+    expect(broker.url).toBe("https://[redacted]@broker.example.com?token=[redacted]");
+    expect(broker.apiKey).toBe("[redacted]");
+    expect(broker.headers).toEqual({ authorization: "[redacted]", "x-ok": "keep" });
+  });
 });

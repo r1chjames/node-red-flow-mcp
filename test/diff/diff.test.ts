@@ -165,3 +165,105 @@ describe("computeDraftDiff", () => {
     expect(first).not.toContain("SECRET-A");
   });
 });
+
+describe("computeDraftDiff redaction", () => {
+  it("redacts URL credentials, query tokens and sensitive fields in diffs and added nodes", () => {
+    const live = [
+      { id: "tab_a", type: "tab", label: "Heating" },
+      {
+        id: "n_http",
+        type: "http request",
+        z: "tab_a",
+        name: "Call",
+        url: "https://u:oldpass@api.example.com/v1?token=OLD-TOKEN&page=1",
+        password: "OLD-FIELD",
+        wires: [],
+      },
+    ] as NodeRedNode[];
+    const draft = [
+      { id: "tab_a", type: "tab", label: "Heating" },
+      {
+        id: "n_http",
+        type: "http request",
+        z: "tab_a",
+        name: "Call",
+        url: "https://u:newpass@api.example.com/v2?token=NEW-TOKEN&page=2",
+        password: "NEW-FIELD",
+        wires: [],
+      },
+      {
+        id: "n_new",
+        type: "http request",
+        z: "tab_a",
+        name: "New",
+        url: "https://svc:addpass@h/x?api_key=ADD-TOKEN",
+        headers: { authorization: "Bearer ADD-AUTH", "x-ok": "keep" },
+        wires: [],
+      },
+    ] as NodeRedNode[];
+    const diff = computeDraftDiff(live, draft, "rev-1");
+    const serialized = JSON.stringify(diff);
+    for (const secret of [
+      "oldpass",
+      "newpass",
+      "OLD-TOKEN",
+      "NEW-TOKEN",
+      "OLD-FIELD",
+      "NEW-FIELD",
+      "addpass",
+      "ADD-TOKEN",
+      "ADD-AUTH",
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
+    expect(serialized).toContain("[redacted]");
+    const modified = diff.flows
+      .find((flow) => flow.flow_id === "tab_a")
+      ?.modified.find((node) => node.id === "n_http");
+    const urlChange = modified?.fields?.find((change) => change.field === "url");
+    expect(urlChange?.after).toBe("https://[redacted]@api.example.com/v2?token=[redacted]&page=2");
+    const added = diff.flows
+      .find((flow) => flow.flow_id === "tab_a")
+      ?.added.find((node) => node.id === "n_new");
+    expect((added?.node as Record<string, unknown> | undefined)?.url).toBe(
+      "https://[redacted]@h/x?api_key=[redacted]",
+    );
+    expect((added?.node as Record<string, unknown> | undefined)?.headers).toEqual({
+      authorization: "[redacted]",
+      "x-ok": "keep",
+    });
+  });
+
+  it("redacts credentials inside code-body unified diffs", () => {
+    const live = [
+      { id: "tab_a", type: "tab", label: "Heating" },
+      {
+        id: "n_fn",
+        type: "function",
+        z: "tab_a",
+        name: "Calc",
+        func: 'const u = "https://u:fnpass@h/x?token=FN-OLD";\nreturn msg;',
+        wires: [],
+      },
+    ] as NodeRedNode[];
+    const draft = [
+      { id: "tab_a", type: "tab", label: "Heating" },
+      {
+        id: "n_fn",
+        type: "function",
+        z: "tab_a",
+        name: "Calc",
+        func: 'const u = "https://u:fnpass2@h/x?token=FN-NEW";\nreturn msg;',
+        wires: [],
+      },
+    ] as NodeRedNode[];
+    const diff = computeDraftDiff(live, draft, "rev-1");
+    const serialized = JSON.stringify(diff);
+    expect(serialized).not.toContain("fnpass");
+    expect(serialized).not.toContain("FN-OLD");
+    expect(serialized).not.toContain("FN-NEW");
+    const fnChange = diff.flows.flatMap((flow) => flow.modified).find((node) => node.id === "n_fn")
+      ?.fields?.[0];
+    expect(fnChange?.diff).toContain("https://[redacted]@h/x?token=[redacted]");
+  });
+});

@@ -476,6 +476,39 @@ describe("validateDraft hard errors", () => {
     );
     expect(codes(validSwitch)).not.toContain("ERR_JSONATA_SYNTAX");
   });
+
+  it("rejects the redaction placeholder anywhere in a node", () => {
+    const result = validateDraft(
+      makeDraft([
+        tab("t1"),
+        {
+          id: "n1",
+          type: "change",
+          z: "t1",
+          wires: [[]],
+          url: "https://api.example.com/x?token=[redacted]",
+          headers: { authorization: "[redacted]" },
+        },
+      ]),
+      { schemas },
+    );
+    expect(result.ok).toBe(false);
+    const placeholderError = result.errors.find((e) => e.field === "url");
+    expect(placeholderError).toMatchObject({ code: "ERR_SCHEMA_VALIDATION", node_id: "n1" });
+    expect(placeholderError?.message).toContain("[redacted]");
+  });
+
+  it("demotes a pre-existing placeholder on an untouched live node to a warning", () => {
+    const live = [
+      tab("t1"),
+      { id: "n1", type: "change", z: "t1", wires: [[]], url: "https://h?token=[redacted]" },
+    ];
+    const result = validateDraft(makeDraft(live), { schemas, base_flows: live });
+    expect(result.ok).toBe(true);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([expect.objectContaining({ code: "pre_existing_error", node_id: "n1" })]),
+    );
+  });
 });
 
 describe("validateDraft warnings", () => {
