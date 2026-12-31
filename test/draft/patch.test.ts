@@ -1043,7 +1043,7 @@ describe("draft_patch MCP tool", () => {
   });
 
   it("fills a settings-backed version from the runtime and refuses to omit it when unavailable", async () => {
-    const add = async (settings: Record<string, unknown>) => {
+    const add = async (settings: Record<string, unknown>, fields: Record<string, unknown> = {}) => {
       const { client } = await connect(STAGE, {
         store,
         client: {
@@ -1058,7 +1058,7 @@ describe("draft_patch MCP tool", () => {
       const draftId = String(started.json.draft_id);
       const patched = await callTool(client, "draft_patch", {
         draft_id: draftId,
-        ops: [{ op: "add_node", ref: "$ha", z: "tab_heating", type: "ha" }],
+        ops: [{ op: "add_node", ref: "$ha", z: "tab_heating", type: "ha", fields }],
       });
       return { draftId, patched };
     };
@@ -1075,6 +1075,7 @@ describe("draft_patch MCP tool", () => {
     expect(missing.patched.isError).toBe(true);
     expect(missing.patched.json.code).toBe("ERR_SCHEMA_VALIDATION");
     expect(JSON.stringify(missing.patched.json)).toContain("version");
+    expect((await add({}, { version: null })).patched.isError).toBe(false);
   });
 
   it("uses the injected client for the palette when schemas are not provided", async () => {

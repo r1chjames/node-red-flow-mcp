@@ -597,7 +597,8 @@ async function applyAddNode(state: WorkState, op: AddNodeOp, opIndex: number): P
     // Omitting an unresolved default can break the node: without its schema `version` a
     // Home Assistant node is migrated as a legacy one and loses fields.
     if (!field.required && !field.unresolved) continue;
-    if (node[key] === undefined || node[key] === null) missingRequired.push(key);
+    // An explicit null is a deliberate choice for an unresolved default, never for a required field.
+    if (node[key] === undefined || (field.required && node[key] === null)) missingRequired.push(key);
   }
   if (missingRequired.length > 0) {
     throw new McpError(

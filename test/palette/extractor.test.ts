@@ -212,6 +212,11 @@ describe("registerType with an identifier definition", () => {
     ["circular", `var a=d,d=a;RED.nodes.registerType("x",d)`],
     ["undeclared", `RED.nodes.registerType("x",d)`],
     ["computed", `var d=make();RED.nodes.registerType("x",d)`],
+    [
+      "definition with an inherited prototype",
+      `var d={__proto__:base,inputs:1};RED.nodes.registerType("x",d)`,
+    ],
+    ["numeric default key", `var d={defaults:{0:{value:1}}};RED.nodes.registerType("x",d)`],
     ["definition spread", `var d={...base,inputs:1};RED.nodes.registerType("x",d)`],
     ["defaults spread", `var d={defaults:{...base}};RED.nodes.registerType("x",d)`],
     ["defaults by reference", `var d={defaults:base};RED.nodes.registerType("x",d)`],
@@ -245,6 +250,17 @@ describe("registerType with an identifier definition", () => {
     expect(version({ xVersion: 7 })).toEqual({ value: 7, type: "number", required: false });
     expect(version()).toEqual(unresolved);
     expect(version({ xVersion: "secret" })).toEqual(unresolved);
+  });
+
+  it("flags a config reference whose default cannot be determined", () => {
+    const html = page(`var d={defaults:{server:{value:pick(),type:"server"}}};RED.nodes.registerType("x",d)`);
+    expect(extractPalette(html)[0].defaults.server).toEqual({
+      value: null,
+      type: "config",
+      config_type: "server",
+      required: false,
+      unresolved: true,
+    });
   });
 
   it("never copies a setting whose name looks secret", () => {

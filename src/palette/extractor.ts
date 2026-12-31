@@ -205,12 +205,15 @@ function extractDefault(node: AstNode, context: DefaultContext): DefaultField {
   const required = literal(props.get("required")) === true;
   const configType = literal(props.get("type"));
   if (typeof configType === "string" && configType !== "") {
-    const value = literal(props.get("value"));
+    const source = props.get("value");
+    const value = literal(source);
+    const unresolved = value === UNKNOWN && context.flagUnresolved && !isUndefined(source);
     return {
       value: value === UNKNOWN ? null : value,
       type: "config",
       config_type: configType,
       required,
+      ...(unresolved ? { unresolved } : {}),
     };
   }
   const value = literal(props.get("value"));
@@ -370,9 +373,12 @@ function resolveDefinition(node: AstNode, names: NameIndex): AstNode | undefined
 }
 
 function hasOnlyPlainProperties(node: AstNode): boolean {
-  return (node.properties as AstNode[]).every(
-    (prop) => prop.type === "Property" && prop.computed !== true && prop.kind === "init",
-  );
+  return (node.properties as AstNode[]).every((prop) => {
+    if (prop.type !== "Property" || prop.computed === true || prop.kind !== "init") return false;
+    const key = propertyKey(prop.key);
+    // `__proto__: base` inherits fields; `objectProps` cannot represent other key kinds.
+    return key !== undefined && key !== "__proto__";
+  });
 }
 
 /** False when any part of the definition the schema reports would have to be guessed. */
