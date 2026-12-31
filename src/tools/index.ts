@@ -23,7 +23,7 @@ export function registerAllTools(registrar: ToolRegistrar, context: ServerContex
   registerSnapshotTools(registrar, context);
   registerWatchTools(registrar, context);
   registerTraceTools(registrar, context);
-  registerDeployTools(registrar, context);
+  registerDeployTools(registrar, context, { cache: paletteCache });
   registerInjectTools(registrar, context);
   registerAdminTools(registrar, context, { cache: paletteCache });
 }

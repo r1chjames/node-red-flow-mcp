@@ -638,4 +638,18 @@ describe("pre-existing errors on untouched live nodes", () => {
     const result = validateDraft(makeDraft(baseFlows), { schemas });
     expect(result.ok).toBe(false);
   });
+
+  it("keeps an error the draft causes on an untouched node", () => {
+    const base: NodeRedNode[] = [
+      tab("t1"),
+      { id: "n1", type: "inject", z: "t1", wires: [["d1"]] },
+      { id: "d1", type: "debug", z: "t1", wires: [[]] },
+    ];
+    const draftFlows = base.filter((node) => node.id !== "d1");
+    const result = validateDraft(makeDraft(draftFlows), { schemas, base_flows: base });
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.node_id === "n1" && e.message.includes("Wire target 'd1'"))).toBe(
+      true,
+    );
+  });
 });

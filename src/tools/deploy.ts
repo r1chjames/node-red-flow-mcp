@@ -27,6 +27,8 @@ export interface DeployToolsOptions {
   client?: FlowSource;
   /** Override the palette schema source used to validate drafts (tests). */
   schemas?: SchemaSourceLike;
+  /** Shared palette cache invalidated by admin install/remove; defaults to one tied to `client`. */
+  cache?: PaletteCache;
   stateStore?: DeployStateStore;
   backend?: ApprovalBackend;
   executor?: Executor;
@@ -99,6 +101,10 @@ export function registerDeployTools(
   let schemas = options.schemas;
   const getSchemas = (): SchemaSourceLike => {
     if (schemas) return schemas;
+    if (options.cache) {
+      schemas = options.cache;
+      return schemas;
+    }
     const resolved = (options.client ?? clientFromEnv()) as FlowSource & Partial<PaletteSource>;
     if (typeof resolved.getNodes !== "function" || typeof resolved.getNodesHtml !== "function") {
       throw new McpError(
