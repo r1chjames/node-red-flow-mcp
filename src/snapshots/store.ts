@@ -318,6 +318,52 @@ export class SnapshotStore {
     }
   }
 
+  recordRevAfter(id: string, revAfter: string): SnapshotMetadata {
+    if (!SNAPSHOT_ID_RE.test(id)) {
+      throw invalidConfig(`unknown snapshot id "${id}"`, { snapshot_id: id });
+    }
+    const token = this.acquireLock();
+    try {
+      const current = this.readSnapshot(id).metadata;
+      if (current.rev_after === revAfter) return current;
+      const updated: SnapshotMetadata = { ...current, rev_after: revAfter };
+      const tmp = `${this.metadataPath(id)}.tmp-${process.pid}-${Date.now()}`;
+      try {
+        mkdirSync(join(this.repoPath, METADATA_DIR), { recursive: true });
+        writeFileSync(tmp, `${JSON.stringify(updated, null, 2)}\n`, { mode: 0o600 });
+        renameSync(tmp, this.metadataPath(id));
+        git(this.repoPath, ["add", "--", `${METADATA_DIR}/${id}.json`]);
+        git(this.repoPath, [
+          "-c",
+          "user.name=node-red-flow-mcp",
+          "-c",
+          "user.email=node-red-flow-mcp@localhost",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "--no-verify",
+          "-m",
+          `snapshot: ${id} rev_after`,
+        ]);
+        return updated;
+      } catch (err) {
+        try {
+          unlinkSync(tmp);
+        } catch {
+          // best-effort cleanup
+        }
+        try {
+          writeFileSync(this.metadataPath(id), `${JSON.stringify(current, null, 2)}\n`, { mode: 0o600 });
+        } catch {
+          // best-effort rollback
+        }
+        throw err;
+      }
+    } finally {
+      this.releaseLock(token);
+    }
+  }
+
   private parseMetadata(id: string, raw: string): SnapshotMetadata {
     let parsed: unknown;
     try {

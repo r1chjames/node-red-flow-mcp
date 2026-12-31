@@ -180,7 +180,7 @@ afterEach(() => {
   rmSync(repoPath, { recursive: true, force: true });
 });
 
-function commitDeploySnapshot(flows: NodeRedNode[] = targetFlows()): string {
+function commitDeploySnapshot(flows: NodeRedNode[] = targetFlows(), revAfter?: string): string {
   sequence += 1;
   return store.commitSnapshot({
     flows,
@@ -192,6 +192,7 @@ function commitDeploySnapshot(flows: NodeRedNode[] = targetFlows()): string {
       deployment_type: "nodes",
       rev_before: `rev-${sequence}`,
       snapshot_kind: "deploy",
+      ...(revAfter !== undefined ? { rev_after: revAfter } : {}),
     },
   }).id;
 }
@@ -560,5 +561,62 @@ describe("rollbackFlows", () => {
       args: { snapshot_id: error.details?.snapshot_id },
     });
     expect(error.details?.restored_snapshot_id).toBeDefined();
+  });
+
+  it("refuses with ERR_STALE_REV naming affected nodes when live rev differs from the deploy's recorded rev_after", async () => {
+    const targetId = commitDeploySnapshot(targetFlows(), "rev-1");
+    const state: MockState = { live: { rev: "rev-2", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const error = await rejectsWithCode(rollbackFlows(baseOptions(state)), "ERR_STALE_REV");
+    expect(error.message).toContain("n3");
+    expect(error.message).toContain("n2");
+    expect(error.details).toMatchObject({
+      restored_snapshot_id: targetId,
+      expected_rev: "rev-1",
+      live_rev: "rev-2",
+      acknowledge: { tool: "rollback", args: { snapshot_id: targetId, acknowledge_changes: true } },
+    });
+    const affected = error.details?.affected_nodes as Array<{ id: string; change: string }>;
+    expect(affected).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "n3", change: "added" }),
+        expect.objectContaining({ id: "n2", change: "modified" }),
+      ]),
+    );
+    expect(state.postCalls).toBe(0);
+    expect(store.listSnapshots()).toHaveLength(1);
+  });
+
+  it("rolls back when the live rev differs and acknowledgeChanges is true", async () => {
+    const targetId = commitDeploySnapshot(targetFlows(), "rev-1");
+    const state: MockState = { live: { rev: "rev-2", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const result = await rollbackFlows(baseOptions(state, { acknowledgeChanges: true }));
+    expect(result.restored_snapshot_id).toBe(targetId);
+    expect(state.postCalls).toBe(1);
+    expect(result.rev_before).toBe("rev-2");
+  });
+
+  it("rolls back straight after deploy when live rev matches the recorded rev_after", async () => {
+    const targetId = commitDeploySnapshot(targetFlows(), "rev-2");
+    const state: MockState = { live: { rev: "rev-2", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const result = await rollbackFlows(baseOptions(state));
+    expect(result.restored_snapshot_id).toBe(targetId);
+    expect(result).not.toHaveProperty("warnings");
+    expect(state.postCalls).toBe(1);
+    expect(store.readSnapshot(result.snapshot_id).metadata.rev_after).toBe("rev-2");
+  });
+
+  it("warns when a rollback restores a config node whose stored credentials Node-RED deleted", async () => {
+    const targetId = commitDeploySnapshot(targetFlows(), "rev-2");
+    const flowsWithoutCfg = liveFlows().filter((node) => node.id !== "cfg1");
+    const state: MockState = {
+      live: { rev: "rev-2", flows: flowsWithoutCfg },
+      postCalls: 0,
+      runtimeCalls: 0,
+    };
+    const result = await rollbackFlows(baseOptions(state));
+    expect(result.restored_snapshot_id).toBe(targetId);
+    expect(result.warnings).toEqual([expect.objectContaining({ node_id: "cfg1", type: "mqtt-broker" })]);
+    expect(result.warnings?.[0]?.message).toContain("credentials");
+    expect(state.postCalls).toBe(1);
   });
 });

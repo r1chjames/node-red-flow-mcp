@@ -238,7 +238,7 @@ describe("NodeRedDeployExecutor", () => {
       rev_before: BASE_REV,
       chit_request_id: "req-9",
     });
-    expect(read.metadata.rev_after).toBeUndefined();
+    expect(read.metadata.rev_after).toBe(NEXT_REV);
   });
 
   it("strips credential values from the committed pre-deploy snapshot", async () => {
