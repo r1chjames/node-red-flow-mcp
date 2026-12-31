@@ -383,6 +383,34 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
   });
 
+  it("denies a secret-field change after draft_deploy even though output redaction is identical", async () => {
+    const draftId = beginDraft(
+      changedFlows().map((node) => (node.id === "n2" ? { ...node, password: "FIRST-SECRET" } : node)),
+    );
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-1", status: "pending" } }
+        : { json: { request_id: "req-1", status: "approved" } },
+    );
+    const deps = makeDeps({ backend });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "secret later" }, deps);
+    expect(deploy.status).toBe("pending");
+    const draft = draftStore.get(draftId, OWNER);
+    draft.flows = draft.flows.map((node) =>
+      node.id === "n2" ? { ...node, password: "SECOND-SECRET" } : node,
+    );
+    draft.seq += 1;
+    draftStore.save(draft);
+
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/draft changed since approval/);
+    expect(executor.calls).toHaveLength(0);
+  });
+
   it("names credential keys in the preview and denies a credential change after draft_deploy", async () => {
     const draftId = beginDraft(
       changedFlows().map((node) =>
@@ -677,7 +705,7 @@ describe("chit backend", () => {
     expect(deploy.chit_request_id).toBe("req-1");
     expect(calls[0]?.body.binding_hash).toBe(
       approvalBindingHash({
-        diff: computeDraftDiff(live.flows, changedFlows(), BASE_REV),
+        diff: computeDraftDiff(live.flows, changedFlows(), BASE_REV, { redact: false }),
         credential_digest: credentialChangeDigest(live.flows, changedFlows()),
         base_rev: BASE_REV,
         deployment_type: "nodes",

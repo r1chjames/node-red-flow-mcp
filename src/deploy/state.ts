@@ -599,7 +599,8 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
 
   const preview = buildPreview(draft, live.flows, protectedIds);
   const bindingHash = approvalBindingHash({
-    diff: computeDraftDiff(live.flows, draft.flows, draft.base_rev),
+    // The binding hash must cover the raw diff, including secret field values; redaction is for output only.
+    diff: computeDraftDiff(live.flows, draft.flows, draft.base_rev, { redact: false }),
     credential_digest: credentialChangeDigest(live.flows, draft.flows),
     base_rev: draft.base_rev,
     deployment_type: deploymentType,
@@ -762,7 +763,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
             );
           }
           const currentHash = approvalBindingHash({
-            diff: computeDraftDiff(live.flows, draft.flows, current.base_rev),
+            diff: computeDraftDiff(live.flows, draft.flows, current.base_rev, { redact: false }),
             credential_digest: credentialChangeDigest(live.flows, draft.flows),
             base_rev: current.base_rev,
             deployment_type: current.deployment_type,
