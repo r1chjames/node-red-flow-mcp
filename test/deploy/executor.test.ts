@@ -177,13 +177,18 @@ async function rejectsWithCode(promise: Promise<unknown>, code: string): Promise
 
 let repoPath: string;
 let store: SnapshotStore;
+let savedProtectedEnv: string | undefined;
 
 beforeEach(() => {
+  savedProtectedEnv = process.env.NODE_RED_PROTECTED_FLOWS;
+  process.env.NODE_RED_PROTECTED_FLOWS = "none";
   repoPath = initSnapshotRepo();
   store = new SnapshotStore({ repoPath });
 });
 
 afterEach(() => {
+  if (savedProtectedEnv === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
+  else process.env.NODE_RED_PROTECTED_FLOWS = savedProtectedEnv;
   rmSync(repoPath, { recursive: true, force: true });
 });
 

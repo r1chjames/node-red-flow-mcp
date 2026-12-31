@@ -11,6 +11,7 @@ import type { ClientIdentity } from "../../src/auth.js";
 import { ChitGatewayClient, type FetchLike } from "../../src/chit/client.js";
 import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import type { CommsState } from "../../src/comms/client.js";
+import { protectedFlows as protectedFlowsFromEnv } from "../../src/config/protected.js";
 import type { DeployExecutorClient } from "../../src/deploy/executor.js";
 import { ChitApprovalBackend, DeployStateStore, type Executor } from "../../src/deploy/state.js";
 import type { FlowSource } from "../../src/draft/session.js";
@@ -164,6 +165,7 @@ function baseOptions(overrides: Partial<DeployToolsOptions> = {}): DeployToolsOp
       now += ms;
       await Promise.resolve();
     },
+    protectedFlows: () => new Set(),
     ...overrides,
   };
 }
@@ -446,6 +448,41 @@ describe("deploy tool registration", () => {
       expect(executor.count).toBe(0);
     }
     expect(flowCalls).toEqual(["getFlows", "getFlows"]);
+  });
+
+  it("refuses deploy when the allowlist is unset or empty and allows explicit opt-out", async () => {
+    const draftId = beginDraft();
+    for (const env of [{}, { NODE_RED_PROTECTED_FLOWS: "" }]) {
+      const { client } = await connect(
+        DEPLOY_IDENTITY,
+        baseOptions({ protectedFlows: () => protectedFlowsFromEnv(env) }),
+      );
+      const deploy = await callTool(client, "draft_deploy", {
+        draft_id: draftId,
+        note: "no allowlist",
+      });
+      expect(deploy.isError).toBe(true);
+      expect(deploy.json.code).toBe("ERR_PROTECTED_FLOW");
+      expect(deploy.json.details).toMatchObject({
+        draft_id: draftId,
+        protected_tabs: ["tab1"],
+        backend: "none",
+      });
+      expect(executor.count).toBe(0);
+    }
+
+    const { client } = await connect(
+      DEPLOY_IDENTITY,
+      baseOptions({
+        protectedFlows: () => protectedFlowsFromEnv({ NODE_RED_PROTECTED_FLOWS: "none" }),
+      }),
+    );
+    const optedOut = await callTool(client, "draft_deploy", {
+      draft_id: draftId,
+      note: "opt out",
+    });
+    expect(optedOut.isError).toBe(false);
+    expect(optedOut.json.status).toBe("pending");
   });
 
   it("requires a protected-flow note flag with the Chit backend enabled", async () => {

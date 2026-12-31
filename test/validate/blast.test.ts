@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 import { computeBlastRadius } from "../../src/validate/blast.js";
 import type { DraftInput, ValidateOptions } from "../../src/validate/types.js";
@@ -20,6 +20,18 @@ const tab = (id: string, label?: string, extra: Partial<NodeRedNode> = {}): Node
   type: "tab",
   ...(label !== undefined ? { label } : {}),
   ...extra,
+});
+
+let savedProtectedFlows: string | undefined;
+
+beforeEach(() => {
+  savedProtectedFlows = process.env.NODE_RED_PROTECTED_FLOWS;
+  process.env.NODE_RED_PROTECTED_FLOWS = "none";
+});
+
+afterEach(() => {
+  if (savedProtectedFlows === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
+  else process.env.NODE_RED_PROTECTED_FLOWS = savedProtectedFlows;
 });
 
 describe("computeBlastRadius", () => {
@@ -47,6 +59,28 @@ describe("computeBlastRadius", () => {
       if (saved === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
       else process.env.NODE_RED_PROTECTED_FLOWS = saved;
     }
+  });
+
+  it("fails closed when the allowlist is unset or empty and honors explicit opt-out", () => {
+    delete process.env.NODE_RED_PROTECTED_FLOWS;
+    const unsetBlast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(unsetBlast.protected_flow).toBe(true);
+    expect(unsetBlast.protected_tabs).toEqual(["t1"]);
+
+    process.env.NODE_RED_PROTECTED_FLOWS = "";
+    const emptyBlast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(emptyBlast.protected_flow).toBe(true);
+    expect(emptyBlast.protected_tabs).toEqual(["t1"]);
+
+    process.env.NODE_RED_PROTECTED_FLOWS = "none";
+    const optOutBlast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(optOutBlast.protected_flow).toBe(false);
   });
 
   it("reports flows scope for a touched tab", () => {

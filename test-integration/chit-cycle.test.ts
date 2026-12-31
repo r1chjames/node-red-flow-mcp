@@ -200,6 +200,7 @@ integration("Chit-gated deploy/rollback against real Node-RED", () => {
       backend,
       executor,
       pollIntervalMs: 10,
+      protectedFlows: () => new Set(),
     });
     registerInjectTools(registrar, context, {
       client,
@@ -212,6 +213,7 @@ integration("Chit-gated deploy/rollback against real Node-RED", () => {
       healthConnectTimeoutMs: 1000,
       approvalTimeoutMs: 5000,
       pollIntervalMs: 10,
+      protectedFlows: () => new Set(),
     });
 
     const tool = async (
