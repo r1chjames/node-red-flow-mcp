@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { computeDraftDiff, deepEqual } from "../../src/diff/index.js";
+import { CONFIG_FLOW_ID, computeDraftDiff, credentialChangeDigest, deepEqual } from "../../src/diff/index.js";
 import { unifiedDiff } from "../../src/diff/unified.js";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 
@@ -99,19 +99,25 @@ describe("computeDraftDiff", () => {
     expect(configFlow.modified.map((node) => node.id)).toEqual(["cfg_broker"]);
   });
 
-  it("emits one summary line per node and never leaks credential values", () => {
+  it("emits one summary line per node, names credential keys and never leaks credential values", () => {
     const diff = computeDraftDiff(baseFlows(), mutated(), "rev-1");
     const tabFlow = diff.flows.find((flow) => flow.flow_id === "tab_a");
     expect(tabFlow?.lines).toEqual([
       "+ n_new (debug) New",
-      "~ n_fn (function) Calc: func",
+      "~ n_fn (function) Calc: func, credentials.token",
       "~ tab_a (tab) Heating renamed: label",
       "- n_dbg (debug) Debug",
     ]);
+    const fnChange = tabFlow?.modified.find((node) => node.id === "n_fn");
+    expect(fnChange?.fields).toContainEqual({
+      field: "credentials.token",
+      before: "set",
+      after: "unset",
+    });
     const serialized = JSON.stringify(diff);
     expect(serialized).not.toContain("TOP-SECRET");
     expect(serialized).not.toContain("PASS-SECRET");
-    expect(serialized).not.toContain("credentials");
+    expect(serialized).toContain("credentials.password");
   });
 
   it("is deterministic and handles unchanged flows", () => {
@@ -122,5 +128,40 @@ describe("computeDraftDiff", () => {
     expect(first.totals).toEqual({ added: 0, modified: 0, removed: 0 });
     expect(deepEqual({ a: 1, b: [1, 2] }, { b: [1, 2], a: 1 })).toBe(true);
     expect(deepEqual({ a: 1 }, { a: 2 })).toBe(false);
+  });
+
+  it("reports credential value and key changes as key names only", () => {
+    const draft = baseFlows().map((node) =>
+      node.id === "cfg_broker"
+        ? { ...node, credentials: { password: "ROTATED-SECRET", user: "NEW-USER" } }
+        : node,
+    );
+    const diff = computeDraftDiff(baseFlows(), draft, "rev-1");
+    expect(diff.totals).toEqual({ added: 0, modified: 1, removed: 0 });
+    const configFlow = diff.flows.find((flow) => flow.flow_id === CONFIG_FLOW_ID);
+    expect(configFlow?.lines).toEqual([
+      "~ cfg_broker (mqtt-broker) Broker: credentials.password, credentials.user",
+    ]);
+    const broker = configFlow?.modified.find((node) => node.id === "cfg_broker");
+    expect(broker?.fields).toEqual([
+      { field: "credentials.password", before: "set", after: "set" },
+      { field: "credentials.user", before: "unset", after: "set" },
+    ]);
+    const serialized = JSON.stringify(diff);
+    expect(serialized).not.toContain("ROTATED-SECRET");
+    expect(serialized).not.toContain("NEW-USER");
+    expect(serialized).not.toContain("PASS-SECRET");
+  });
+
+  it("credentialChangeDigest is stable and changes when only a credential value changes", () => {
+    const withPassword = (password: string) =>
+      baseFlows().map((node) => (node.id === "cfg_broker" ? { ...node, credentials: { password } } : node));
+    const live = baseFlows();
+    const first = credentialChangeDigest(live, withPassword("SECRET-A"));
+    expect(first).toMatch(/^[0-9a-f]{64}$/);
+    expect(credentialChangeDigest(live, withPassword("SECRET-A"))).toBe(first);
+    expect(credentialChangeDigest(live, withPassword("SECRET-B"))).not.toBe(first);
+    expect(credentialChangeDigest(live, baseFlows())).toBe(credentialChangeDigest(live, baseFlows()));
+    expect(first).not.toContain("SECRET-A");
   });
 });

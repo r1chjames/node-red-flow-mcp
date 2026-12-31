@@ -89,6 +89,7 @@ describe("approval binding hash", () => {
     expect(approvalBindingHash({ ...base, diff: { ...base.diff, changed: false } })).not.toBe(original);
     expect(approvalBindingHash({ ...base, base_rev: "rev-2" })).not.toBe(original);
     expect(approvalBindingHash({ ...base, deployment_type: "flows" })).not.toBe(original);
+    expect(approvalBindingHash({ ...base, credential_digest: "abc123" })).not.toBe(original);
   });
 
   it("is stable under object key reordering and ignores undefined entries", () => {
