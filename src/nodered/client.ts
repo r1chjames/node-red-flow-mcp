@@ -17,9 +17,16 @@ import type {
   RuntimeStateResponse,
 } from "./types.js";
 
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_INSTALL_TIMEOUT_MS = 300_000;
+
 export interface NodeRedClientOptions {
   baseUrl: string;
   token: string;
+  /** Per-request timeout in ms; defaults to DEFAULT_REQUEST_TIMEOUT_MS. */
+  timeoutMs?: number;
+  /** Timeout for module installs (slow Longhorn I/O); defaults to DEFAULT_INSTALL_TIMEOUT_MS. */
+  installTimeoutMs?: number;
 }
 
 interface RequestOptions {
@@ -27,6 +34,7 @@ interface RequestOptions {
   headers?: Record<string, string>;
   json?: boolean;
   accept?: "json" | "html";
+  timeoutMs?: number;
 }
 
 export class UpstreamError extends Error {
@@ -128,12 +136,21 @@ function toInjectProps(payload: Record<string, unknown>): Array<{ p: string; v: 
 export class NodeRedClient {
   readonly baseUrl: string;
   private readonly token: string;
+  private readonly timeoutMs: number;
+  private readonly installTimeoutMs: number;
 
   constructor(options: NodeRedClientOptions) {
     const baseUrl = options.baseUrl.trim();
     const token = options.token.trim();
     if (!baseUrl) throw new Error("NodeRedClient requires a non-empty baseUrl");
     if (!token) throw new Error("NodeRedClient requires a non-empty token");
+
+    const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    const installTimeoutMs = options.installTimeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+      throw new Error("NodeRedClient timeoutMs must be a positive number");
+    if (!Number.isFinite(installTimeoutMs) || installTimeoutMs <= 0)
+      throw new Error("NodeRedClient installTimeoutMs must be a positive number");
 
     let parsed: URL;
     try {
@@ -147,9 +164,13 @@ export class NodeRedClient {
 
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.token = token;
+    this.timeoutMs = timeoutMs;
+    this.installTimeoutMs = installTimeoutMs;
   }
 
   private async request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+    const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
+    const signal = AbortSignal.timeout(timeoutMs);
     const headers = new Headers(opts.headers);
     headers.set("Authorization", `Bearer ${this.token}`);
     headers.set("Node-RED-API-Version", "v2");
@@ -161,9 +182,17 @@ export class NodeRedClient {
     }
 
     let response: Response;
+    let text: string;
     try {
-      response = await fetch(this.baseUrl + path, { method, headers, body });
+      response = await fetch(this.baseUrl + path, { method, headers, body, signal });
+      text = await response.text();
     } catch (error) {
+      if (signal.aborted) {
+        throw new UpstreamError(`Node-RED ${method} ${path} timed out after ${timeoutMs}ms`, {
+          method,
+          path,
+        });
+      }
       const message = error instanceof Error ? error.message : String(error);
       throw new UpstreamError(
         `Node-RED upstream unavailable: ${method} ${path} transport failure: ${message}`,
@@ -171,7 +200,6 @@ export class NodeRedClient {
       );
     }
 
-    const text = await response.text();
     if (!response.ok) {
       throw upstreamError(response.status, method, path, text);
     }
@@ -333,6 +361,7 @@ export class NodeRedClient {
   async installModule(module: string, version?: string): Promise<ModuleInstallResult> {
     return this.request<ModuleInstallResult>("POST", "/nodes", {
       body: { module, ...(version ? { version } : {}) },
+      timeoutMs: this.installTimeoutMs,
     });
   }
 

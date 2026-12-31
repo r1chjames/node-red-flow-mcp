@@ -1,3 +1,5 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { ERROR_CODES, ERROR_RECOVERY, McpError, isMcpError } from "../src/errors.js";
 import { NodeRedClient, UpstreamError } from "../src/nodered/client.js";
@@ -40,6 +42,9 @@ describe("NodeRedClient construction", () => {
     expect(() => new NodeRedClient({ baseUrl: "http://127.0.0.1:1", token: "" })).toThrow(Error);
     expect(() => new NodeRedClient({ baseUrl: "not a url", token: "t" })).toThrow(Error);
     expect(() => new NodeRedClient({ baseUrl: "ftp://127.0.0.1:1", token: "t" })).toThrow(Error);
+    expect(() => new NodeRedClient({ baseUrl: "http://127.0.0.1:1", token: "t", timeoutMs: 0 })).toThrow(
+      /timeoutMs/,
+    );
   });
 
   it("strips trailing slashes from baseUrl", async () => {
@@ -649,5 +654,61 @@ describe("error taxonomy", () => {
       recovery: ERROR_RECOVERY.ERR_STALE_REV,
     });
     expect("details" in json).toBe(false);
+  });
+});
+
+async function startStallingServer(
+  replyDelayMs?: number,
+): Promise<{ baseUrl: string; close: () => Promise<void> }> {
+  const server = createServer((req, res) => {
+    if (replyDelayMs === undefined) return; // stalled upstream: never respond
+    const timer = setTimeout(() => {
+      res
+        .writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify(req.method === "POST" ? { module: "m1" } : {}));
+    }, replyDelayMs);
+    timer.unref();
+  });
+  return new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address() as AddressInfo;
+      resolve({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        close: () => new Promise<void>((done) => server.close(() => done())),
+      });
+    });
+  });
+}
+
+describe("request timeouts", () => {
+  it("fails within the configured time when Node-RED stalls", async () => {
+    const server = await startStallingServer();
+    try {
+      const client = new NodeRedClient({ baseUrl: server.baseUrl, token: "t", timeoutMs: 60 });
+      const started = Date.now();
+      const err = await captureUpstreamError(client.getFlows());
+      expect(err.message).toMatch(/timed out after 60ms/);
+      expect(err.method).toBe("GET");
+      expect(err.path).toBe("/flows");
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      await server.close();
+    }
+  });
+
+  it("gives module installs the longer install timeout", async () => {
+    const server = await startStallingServer(150);
+    try {
+      const client = new NodeRedClient({
+        baseUrl: server.baseUrl,
+        token: "t",
+        timeoutMs: 50,
+        installTimeoutMs: 400,
+      });
+      expect(await client.installModule("m1")).toEqual({ module: "m1" });
+    } finally {
+      await server.close();
+    }
   });
 });

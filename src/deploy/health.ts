@@ -1,6 +1,7 @@
 import type { CommsEvent } from "../comms/buffer.js";
 import type { CommsState } from "../comms/client.js";
 import { McpError } from "../errors.js";
+import { shutdown, type ShutdownGate } from "../shutdown.js";
 import type { CommsClientLike } from "../tools/comms.js";
 import type { DeployHealthWatch } from "./state.js";
 
@@ -106,16 +107,21 @@ export async function watchCommsHealth(args: {
   now: () => number;
   sleep: (ms: number) => Promise<void>;
   onError: (hits: CommsEvent[]) => Promise<McpError>;
+  gate?: ShutdownGate;
 }): Promise<DeployHealthWatch> {
   const pollIntervalMs = args.pollIntervalMs ?? DEFAULT_HEALTH_POLL_INTERVAL_MS;
   const startedAt = args.now();
   const deadline = startedAt + args.windowMs;
+  const gate = args.gate ?? shutdown;
 
   for (;;) {
     const hits = matchingEvents(args.comms.buffer.snapshotSince(args.cursor), args.touched);
     if (hits.length >= 1) throw await args.onError(hits);
     const current = args.now();
     if (current >= deadline) break;
+    if (gate.shuttingDown) {
+      return { skipped: true, reason: "shutdown ended the health watch before the window completed" };
+    }
     const waitMs = Math.max(1, Math.min(pollIntervalMs, deadline - current));
     await args.sleep(waitMs);
   }

@@ -28,11 +28,15 @@ export interface ChitGatewayClientOptions {
   token: string;
   /** Injectable fetch for tests; defaults to globalThis.fetch. */
   fetch?: FetchLike;
+  /** Per-request timeout in ms; defaults to DEFAULT_CHIT_TIMEOUT_MS. */
+  timeoutMs?: number;
 }
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>;
 
 const DEFAULT_ACTIONS_PATH = "/actions";
+
+export const DEFAULT_CHIT_TIMEOUT_MS = 10_000;
 
 /** Canonical JSON: object keys sorted recursively, undefined object entries omitted. */
 export function canonicalJson(value: unknown): string {
@@ -99,6 +103,7 @@ export class ChitGatewayClient {
   private readonly baseUrl: string;
   private readonly token: string;
   private readonly fetchFn: FetchLike;
+  private readonly timeoutMs: number;
 
   constructor(options: ChitGatewayClientOptions) {
     if (typeof options.baseUrl !== "string" || options.baseUrl.trim() === "") {
@@ -107,29 +112,41 @@ export class ChitGatewayClient {
     if (typeof options.token !== "string" || options.token.trim() === "") {
       throw new Error("node-red-flow-mcp: CHIT_TOKEN is required");
     }
+    const timeoutMs = options.timeoutMs ?? DEFAULT_CHIT_TIMEOUT_MS;
+    if (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+      throw new Error("node-red-flow-mcp: chit client timeoutMs must be a positive number");
     this.baseUrl = options.baseUrl.replace(/\/+$/, "");
     this.token = options.token;
     this.fetchFn = options.fetch ?? ((input, init) => globalThis.fetch(input, init));
+    this.timeoutMs = timeoutMs;
   }
 
   private async call(what: string, path: string, init: RequestInit): Promise<Record<string, unknown>> {
+    const signal = AbortSignal.timeout(this.timeoutMs);
     let response: Response;
+    let text: string;
     try {
       response = await this.fetchFn(`${this.baseUrl}${path}`, {
         ...init,
+        signal,
         headers: {
           authorization: `Bearer ${this.token}`,
           "content-type": "application/json",
           ...(init.headers ?? {}),
         },
       });
+      text = await response.text();
     } catch (error) {
+      if (signal.aborted) {
+        throw new Error(`node-red-flow-mcp: chit gateway ${what} timed out after ${this.timeoutMs}ms`, {
+          cause: error,
+        });
+      }
       throw new Error(
         `node-red-flow-mcp: chit gateway ${what} failed: ${error instanceof Error ? error.message : String(error)}`,
         { cause: error },
       );
     }
-    const text = await response.text();
     if (!response.ok) {
       throw new Error(`node-red-flow-mcp: chit gateway ${what} returned HTTP ${response.status}`);
     }

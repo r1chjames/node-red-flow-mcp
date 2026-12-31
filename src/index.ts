@@ -1,5 +1,9 @@
+import type { Server } from "node:http";
 import { pathToFileURL } from "node:url";
+import { stopSharedDraftStore } from "./draft/store.js";
 import { startHttpServer, startStdio } from "./server.js";
+import { gracefulShutdown } from "./shutdown.js";
+import { stopSharedCommsClient } from "./tools/comms.js";
 import { registerAllTools } from "./tools/index.js";
 
 export type Transport = "http" | "stdio" | "both";
@@ -22,15 +26,32 @@ export function resolveTransport(argv: string[], env: NodeJS.ProcessEnv): Transp
 }
 
 async function main(): Promise<void> {
+  let http: Server | undefined;
+  let shuttingDown = false;
+  process.on("SIGTERM", () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void gracefulShutdown({
+      close: () => {
+        http?.close();
+        http?.closeIdleConnections();
+      },
+      cleanup: () => {
+        stopSharedCommsClient();
+        stopSharedDraftStore();
+      },
+    });
+  });
   switch (resolveTransport(process.argv, process.env)) {
     case "http":
-      await startHttpServer(undefined, registerAllTools);
+      http = await startHttpServer(undefined, registerAllTools);
       break;
     case "stdio":
       await startStdio(registerAllTools);
       break;
     case "both":
-      await Promise.all([startHttpServer(undefined, registerAllTools), startStdio(registerAllTools)]);
+      http = await startHttpServer(undefined, registerAllTools);
+      await startStdio(registerAllTools);
       break;
   }
 }

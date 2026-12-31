@@ -9,6 +9,7 @@ import { AuditLog } from "../../src/audit.js";
 import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import { CommsAuthError, type CommsState } from "../../src/comms/client.js";
 import type { FlowsResponse, NodeRedNode } from "../../src/nodered/types.js";
+import { ShutdownGate } from "../../src/shutdown.js";
 import { createMcpServer, STDIO_IDENTITY, type ServerContext } from "../../src/server.js";
 import { ToolRegistry } from "../../src/tiers.js";
 import type { CommsClientLike } from "../../src/tools/comms.js";
@@ -367,5 +368,34 @@ describe("watch capture and restore", () => {
       state: "reconnecting",
     });
     expect(state.toggles).toEqual([]);
+  });
+});
+
+describe("watch window on shutdown", () => {
+  it("ends the capture early, restores toggled debug nodes and flags the interruption", async () => {
+    const state = baseState();
+    const gate = new ShutdownGate();
+    const { client } = await connectWatch({
+      client: fakeWatch(state),
+      comms: new FakeComms(),
+      connectTimeoutMs: 5,
+      gate,
+    });
+
+    const call = callTool(client, "watch", { node_ids: ["d_disabled"], seconds: 60 });
+    for (let i = 0; i < 200 && state.toggles.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    expect(state.toggles).toEqual([{ id: "d_disabled", enable: true }]);
+    gate.requestShutdown();
+
+    const result = await call;
+    expect(result.isError).toBe(false);
+    expect(result.json.interrupted_by_shutdown).toBe(true);
+    expect(state.toggles).toEqual([
+      { id: "d_disabled", enable: true },
+      { id: "d_disabled", enable: false },
+    ]);
+    expect(result.json.restored).toMatchObject({ toggled_count: 1 });
   });
 });

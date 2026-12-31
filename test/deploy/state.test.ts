@@ -394,6 +394,7 @@ describe("executor results and post-deploy errors", () => {
       status: "executed",
       snapshot_id: "snap-1",
       rev_after: "rev-2",
+      health_verified: true,
       health_watch: { skipped: false, watched_ms: 30 },
     });
     const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
@@ -401,10 +402,36 @@ describe("executor results and post-deploy errors", () => {
       status: "executed",
       snapshot_id: "snap-1",
       rev_after: "rev-2",
+      health_verified: true,
       health_watch: { skipped: false, watched_ms: 30 },
     });
     const reloaded = new DeployStateStore({ dir: join(tmp, "deploys") });
     expect(reloaded.get(deploy.deploy_id)?.snapshot_id).toBe("snap-1");
+  });
+
+  it("reports a skipped health check at the top level as health_verified: false", async () => {
+    const draftId = beginDraft();
+    const resultExecutor = new ResultExecutor();
+    resultExecutor.result = {
+      snapshot_id: "snap-1",
+      rev_after: "rev-2",
+      health_watch: { skipped: true, reason: "comms not connected (state: idle)" },
+    };
+    const deps = makeDeps({ executor: resultExecutor });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "executed" }, deps);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited).toMatchObject({
+      status: "executed",
+      health_verified: false,
+      health_watch: { skipped: true, reason: "comms not connected (state: idle)" },
+    });
+    const persisted = JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8"));
+    expect(persisted.health_verified).toBe(false);
+    const reloaded = new DeployStateStore({ dir: join(tmp, "deploys") });
+    expect(reloaded.get(deploy.deploy_id)?.health_verified).toBe(false);
   });
 
   it("propagates ERR_POST_DEPLOY_ERRORS while persisting failed status, snapshot_id and rev_after", async () => {
