@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
@@ -249,9 +250,8 @@ function referencedConfigIds(node: NodeRedNode, configIds: Set<string>): Array<R
 const SEARCH_FIELDS = ["name", "func", "initialize", "finalize", "topic", "property"] as const;
 
 const REGEX_FIELD_LIMIT = 20_000;
-// shortcut: syntactic ReDoS guard (quantifier/alternation inside a quantified group,
-// plus backreferences), not a full safe-regex proof; upgrade to RE2 or a worker with a
-// timeout if untrusted patterns are run at scale.
+// syntactic ReDoS guard: fast rejection of common catastrophic patterns, backed by a
+// worker timeout below for anything it misses.
 function isComplexPattern(source: string): boolean {
   if (/\\[1-9]/.test(source)) return true;
   const QUANTIFIER = /[+*{?]/;
@@ -313,45 +313,39 @@ interface Matcher {
   matchingLine(text: string): string | undefined;
 }
 
-function buildMatcher(query: string): Matcher {
+interface RegexQuery {
+  source: string;
+  flags: string;
+}
+
+function parseRegexQuery(query: string): RegexQuery | undefined {
   const regexLiteral = /^\/(.+)\/([dgimsuy]*)$/.exec(query);
-  if (regexLiteral) {
-    const source = regexLiteral[1];
-    if (isComplexPattern(source)) {
-      throw new McpError(
-        "ERR_SCHEMA_VALIDATION",
-        "search regex too complex: nested quantifiers, ambiguous alternation and backreferences are rejected",
-        { query },
-      );
-    }
-    let pattern: RegExp;
-    try {
-      // Drop g and y so matching is stateless and never order-dependent.
-      pattern = new RegExp(source, regexLiteral[2].replace(/[gy]/g, ""));
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
-      throw new McpError("ERR_SCHEMA_VALIDATION", `Invalid regex in search query: ${detail}`, {
-        query,
-      });
-    }
-    const test = (text: string): boolean => pattern.test(text.slice(0, REGEX_FIELD_LIMIT));
-    return {
-      test,
-      matchingLine: (text) => {
-        const lines = text.split(/\r?\n/);
-        const single = lines.find((candidate) => test(candidate));
-        if (single !== undefined) return single;
-        const match = pattern.exec(text.slice(0, REGEX_FIELD_LIMIT));
-        if (!match) return undefined;
-        const lineIndex = text.slice(0, match.index).split(/\r?\n/).length - 1;
-        return lines[lineIndex];
-      },
-    };
+  if (!regexLiteral) return undefined;
+  const source = regexLiteral[1];
+  if (isComplexPattern(source)) {
+    throw new McpError(
+      "ERR_SCHEMA_VALIDATION",
+      "search regex too complex: nested quantifiers, ambiguous alternation and backreferences are rejected",
+      { query },
+    );
   }
+  // Drop g and y so matching is stateless and never order-dependent.
+  const flags = regexLiteral[2].replace(/[gy]/g, "");
+  try {
+    new RegExp(source, flags);
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    throw new McpError("ERR_SCHEMA_VALIDATION", `Invalid regex in search query: ${detail}`, {
+      query,
+    });
+  }
+  return { source, flags };
+}
+
+function buildSubstringMatcher(query: string): Matcher {
   const needle = query.toLowerCase();
-  const test = (text: string): boolean => text.toLowerCase().includes(needle);
   return {
-    test,
+    test: (text) => text.toLowerCase().includes(needle),
     matchingLine: (text) => text.split(/\r?\n/).find((candidate) => candidate.toLowerCase().includes(needle)),
   };
 }
@@ -359,6 +353,98 @@ function buildMatcher(query: string): Matcher {
 function snippetFor(text: string, matcher: Matcher): string {
   const line = matcher.matchingLine(text) ?? text.split(/\r?\n/)[0] ?? "";
   return line.trim().slice(0, 120);
+}
+
+// Regex matching runs in a worker so a pathological pattern cannot block the event loop
+// (and /healthz) and is terminated after SEARCH_TIMEOUT_MS.
+const SEARCH_TIMEOUT_MS = 1_000;
+
+const SEARCH_WORKER_SOURCE = `
+import { parentPort, workerData } from "node:worker_threads";
+const { source, flags, flows, type, flow, fields, fieldLimit } = workerData;
+const pattern = new RegExp(source, flags);
+const test = (text) => pattern.test(text.slice(0, fieldLimit));
+const matchingLine = (text) => {
+  const lines = text.split(/\\r?\\n/);
+  const single = lines.find((candidate) => test(candidate));
+  if (single !== undefined) return single;
+  const match = pattern.exec(text.slice(0, fieldLimit));
+  if (!match) return undefined;
+  const lineIndex = text.slice(0, match.index).split(/\\r?\\n/).length - 1;
+  return lines[lineIndex];
+};
+const snippetFor = (text) => {
+  const line = matchingLine(text) ?? text.split(/\\r?\\n/)[0] ?? "";
+  return line.trim().slice(0, 120);
+};
+const flowOf = (node) => (typeof node.z === "string" && node.z !== "" ? node.z : undefined);
+const matches = [];
+for (const node of [...flows].sort((a, b) => a.id.localeCompare(b.id))) {
+  if (type !== null && node.type !== type) continue;
+  if (flow !== null && flowOf(node) !== flow) continue;
+  const matchedFields = [];
+  const snippets = {};
+  for (const field of fields) {
+    const value = node[field];
+    if (typeof value !== "string" || value === "") continue;
+    if (!test(value)) continue;
+    matchedFields.push(field);
+    if (snippets[field] === undefined) snippets[field] = snippetFor(value);
+  }
+  if (matchedFields.length === 0) continue;
+  const entry = { id: node.id, type: node.type };
+  if (typeof node.name === "string" && node.name !== "") entry.name = node.name;
+  const nodeFlow = flowOf(node);
+  if (nodeFlow) entry.flow = nodeFlow;
+  entry.matched_fields = matchedFields;
+  entry.snippets = snippets;
+  matches.push(entry);
+}
+parentPort.postMessage({ matches });
+`;
+
+interface RegexSearchRequest {
+  query: string;
+  source: string;
+  flags: string;
+  flows: NodeRedNode[];
+  type: string | null;
+  flow: string | null;
+}
+
+function searchRegexInWorker(
+  request: RegexSearchRequest,
+): Promise<{ matches: Array<Record<string, unknown>> }> {
+  return new Promise((resolve, reject) => {
+    const worker = new Worker(SEARCH_WORKER_SOURCE, {
+      eval: true,
+      workerData: { ...request, fields: SEARCH_FIELDS, fieldLimit: REGEX_FIELD_LIMIT },
+    });
+    let settled = false;
+    const finish = (settle: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      void worker.terminate();
+      settle();
+    };
+    const timer = setTimeout(() => {
+      finish(() =>
+        reject(
+          new McpError("ERR_SCHEMA_VALIDATION", `search regex timed out after ${SEARCH_TIMEOUT_MS}ms`, {
+            query: request.query,
+          }),
+        ),
+      );
+    }, SEARCH_TIMEOUT_MS);
+    worker.once("message", (message: { matches: Array<Record<string, unknown>> }) => {
+      finish(() => resolve(message));
+    });
+    worker.once("error", (error) => finish(() => reject(error)));
+    worker.once("exit", (code) => {
+      finish(() => reject(new Error(`search worker exited without a result (code ${code})`)));
+    });
+  });
 }
 
 const CREDENTIAL_URL = /([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi;
@@ -539,8 +625,19 @@ export function registerInspectTools(
     },
     (args) =>
       invoke(async () => {
-        const matcher = buildMatcher(args.query);
+        const regex = parseRegexQuery(args.query);
         const { flows } = await getClient().getFlows();
+        if (regex) {
+          const { matches } = await searchRegexInWorker({
+            query: args.query,
+            ...regex,
+            flows,
+            type: args.type ?? null,
+            flow: args.flow ?? null,
+          });
+          return { query: args.query, count: matches.length, matches };
+        }
+        const matcher = buildSubstringMatcher(args.query);
         const matches: Array<Record<string, unknown>> = [];
         for (const node of [...flows].sort((a, b) => a.id.localeCompare(b.id))) {
           if (args.type !== undefined && node.type !== args.type) continue;

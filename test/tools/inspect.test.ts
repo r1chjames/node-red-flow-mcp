@@ -1,4 +1,5 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -10,6 +11,7 @@ import type { ClientIdentity } from "../../src/auth.js";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 import {
   createMcpServer,
+  startHttpServer,
   STDIO_IDENTITY,
   type ServerContext,
   type TieredToolDefinition,
@@ -556,6 +558,42 @@ describe("search", () => {
     const invalid = await callTool(client, "search", { query: "/[unclosed/" });
     expect(invalid.isError).toBe(true);
     expect(invalid.json.code).toBe("ERR_SCHEMA_VALIDATION");
+  });
+
+  it("times out pathological regex searches without blocking /healthz", async () => {
+    const clientsFile = join(tmp, "clients.json");
+    writeFileSync(clientsFile, JSON.stringify([{ token: "test-token", client: "test", tier: "read" }]));
+    process.env.MCP_CLIENTS_FILE = clientsFile;
+    process.env.AUDIT_LOG_PATH = join(tmp, "server-audit.jsonl");
+    const http = await startHttpServer(0);
+    cleanup.push(async () => {
+      await new Promise((resolve) => http.close(resolve));
+      delete process.env.MCP_CLIENTS_FILE;
+      delete process.env.AUDIT_LOG_PATH;
+    });
+    const { port } = http.address() as AddressInfo;
+
+    const state = {
+      rev: fixture.rev,
+      flows: [
+        ...fixture.flows,
+        { id: "n_slow", type: "function", z: "tab_heating", func: "a".repeat(20_000) },
+      ],
+    };
+    const { client } = await connect(standardHandler(state));
+
+    const started = Date.now();
+    const pending = callTool(client, "search", { query: "/a*a*a*a*a*a*a*a*a*a*a*a*a*b/" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const health = await fetch(`http://127.0.0.1:${port}/healthz`, {
+      signal: AbortSignal.timeout(500),
+    });
+    expect(health.status).toBe(200);
+    const timedOut = await pending;
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(timedOut.isError).toBe(true);
+    expect(timedOut.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(timedOut.text).toContain("timed out");
   });
 });
 
