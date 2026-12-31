@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -48,6 +48,12 @@ class StubExecutor implements Executor {
 
   async execute(): Promise<void> {
     this.count += 1;
+  }
+}
+
+class FailingExecutor implements Executor {
+  async execute(): Promise<void> {
+    throw new Error("boom");
   }
 }
 
@@ -319,6 +325,28 @@ describe("deploy tool registration", () => {
     expect(again.isError).toBe(false);
     expect(again.json.status).toBe("executed");
     expect(executor.count).toBe(1);
+  });
+
+  it("audits a failed deploy as a non-ok outcome while still returning its status", async () => {
+    const draftId = beginDraft();
+    const { client } = await connect(DEPLOY_IDENTITY, baseOptions({ executor: new FailingExecutor() }));
+
+    const deploy = await callTool(client, "draft_deploy", { draft_id: draftId, note: "failing deploy" });
+    expect(deploy.isError).toBe(false);
+    const awaited = await callTool(client, "await_deploy", {
+      deploy_id: deploy.json.deploy_id,
+      timeout_s: 25,
+    });
+    expect(awaited.isError).toBe(false);
+    expect(awaited.json.status).toBe("failed");
+
+    const outcomes = readFileSync(join(tmp, "audit.jsonl"), "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { tool: string; outcome: string })
+      .filter((entry) => entry.tool === "await_deploy")
+      .map((entry) => entry.outcome);
+    expect(outcomes).toEqual(["intent", "failed"]);
   });
 
   it("default executor snapshots, applies the draft and executes through await_deploy", async () => {

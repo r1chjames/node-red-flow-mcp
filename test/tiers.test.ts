@@ -283,6 +283,70 @@ describe("tiers", () => {
     }
   });
 
+  it("writes an intent audit record before a deploy-tier handler and records its outcome", async () => {
+    const auditPath = join(tmp, "audit.jsonl");
+    const { client } = await connect({
+      identity: { client: "deployer", tier: "deploy" },
+      audit: new AuditLog(auditPath),
+      registerTools: (registrar) => {
+        registrar.registerTool({
+          name: "fake_deploy",
+          description: "fake deploy tool",
+          tier: "deploy",
+          inputSchema: { flow_id: z.string() },
+          handler: () => ({ content: [{ type: "text", text: "deployed" }] }),
+        });
+      },
+    });
+
+    const result = await client.callTool({ name: "fake_deploy", arguments: { flow_id: "tab_1" } });
+    expect(result.isError).not.toBe(true);
+    expect(textOf(result)).toBe("deployed");
+
+    const records = readAuditLines(auditPath);
+    expect(records).toHaveLength(2);
+    expect(records[0]).toMatchObject({
+      caller: "deployer",
+      tier: "deploy",
+      tool: "fake_deploy",
+      outcome: "intent",
+      args_sha256: hashArgs({ flow_id: "tab_1" }),
+    });
+    expect(records[1]).toMatchObject({
+      caller: "deployer",
+      tier: "deploy",
+      tool: "fake_deploy",
+      outcome: "ok",
+      args_sha256: hashArgs({ flow_id: "tab_1" }),
+    });
+  });
+
+  it("refuses deploy-tier and admin-tier tools when the audit log cannot be written", async () => {
+    const blocker = join(tmp, "not-a-directory");
+    writeFileSync(blocker, "x");
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const handler = vi.fn(() => ({ content: [{ type: "text" as const, text: "must not run" }] }));
+    try {
+      const { client } = await connect({
+        identity: { client: "boss", tier: "admin" },
+        audit: new AuditLog(join(blocker, "audit.jsonl")),
+        registerTools: (registrar) => {
+          registrar.registerTool({ name: "fake_deploy", description: "d", tier: "deploy", handler });
+          registrar.registerTool({ name: "fake_admin", description: "a", tier: "admin", handler });
+        },
+      });
+
+      for (const name of ["fake_deploy", "fake_admin"]) {
+        const result = await client.callTool({ name, arguments: {} });
+        expect(result.isError).toBe(true);
+        expect(jsonOf(result)).toMatchObject({ error: "audit_unavailable", tool: name });
+      }
+      expect(handler).not.toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it("hashes args before the handler runs so a mutating handler cannot change the hash", async () => {
     const auditPath = join(tmp, "audit.jsonl");
     const { client } = await connect({

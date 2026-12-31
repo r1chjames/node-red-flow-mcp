@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,6 +89,36 @@ describe("http server", () => {
     } finally {
       await client.close();
     }
+  });
+
+  it("records rejected authentication without token material", async () => {
+    http = await startHttpServer(0);
+    const { port } = http.address() as AddressInfo;
+
+    const missing = await fetch(`http://127.0.0.1:${port}/mcp`, { method: "POST" });
+    expect(missing.status).toBe(401);
+    const wrong = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: "POST",
+      headers: { authorization: "Bearer wrong-token-secret" },
+    });
+    expect(wrong.status).toBe(401);
+
+    const auditPath = join(tmp, "audit.jsonl");
+    const auditText = readFileSync(auditPath, "utf8");
+    const records = auditText
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(records).toHaveLength(2);
+    for (const record of records) {
+      expect(record).toMatchObject({
+        caller: "unauthenticated",
+        tier: "none",
+        tool: "http",
+        outcome: "unauthorized",
+      });
+    }
+    expect(auditText).not.toContain("wrong-token-secret");
   });
 
   it("registers no tools without a registerTools callback, so it is read-only by default", async () => {
