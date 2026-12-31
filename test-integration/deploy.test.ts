@@ -92,7 +92,13 @@ integration("deploy executor against real Node-RED", () => {
       registry: new ToolRegistry(),
     };
     registerDraftTools(registrar, context, { client, store: draftStore });
-    registerDeployTools(registrar, context, { store: draftStore, client, stateStore, executor });
+    registerDeployTools(registrar, context, {
+      store: draftStore,
+      client,
+      stateStore,
+      executor,
+      protectedFlows: () => new Set(),
+    });
 
     const call = async (name: string, args: Record<string, unknown>): Promise<unknown> => {
       const definition = tools.get(name);

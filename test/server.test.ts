@@ -122,6 +122,7 @@ describe("protected-flow startup check", () => {
       client,
     });
     expect(messages).toEqual([
+      "node-red-flow-mcp: protected-flow allowlist configured (2 entries)",
       'node-red-flow-mcp: configured protected flow "tab_missing" matches no live tab or subflow id/label; fix or remove it (NODE_RED_PROTECTED_FLOWS / NODE_RED_PROTECTED_FLOWS_FILE)',
     ]);
     expect(warnings).toEqual(messages);

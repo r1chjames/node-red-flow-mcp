@@ -10,6 +10,7 @@ import { AuditLog } from "../../src/audit.js";
 import type { ClientIdentity } from "../../src/auth.js";
 import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import type { CommsState } from "../../src/comms/client.js";
+import { protectedFlows as protectedFlowsFromEnv } from "../../src/config/protected.js";
 import type { DeployExecutorClient } from "../../src/deploy/executor.js";
 import type { ApprovalBackend, ApprovalTicket } from "../../src/deploy/state.js";
 import { NodeRedClient } from "../../src/nodered/client.js";
@@ -219,6 +220,7 @@ function baseOptions(state: FakeState, overrides: Partial<InjectToolsOptions> = 
       now += ms;
       await Promise.resolve();
     },
+    protectedFlows: () => new Set(),
     ...overrides,
   };
 }
@@ -311,6 +313,31 @@ describe("trigger_inject", () => {
       baseOptions(state, { protectedFlows: () => new Set(["tab_allow", "Heating"]) }),
     );
 
+    const result = await callTool(client, "trigger_inject", { id: "inj_safe" });
+    expect(result.isError).toBe(false);
+    expect(state.injectCalls).toEqual([{ id: "inj_safe", payload: undefined }]);
+  });
+
+  it("refuses trigger_inject when the allowlist is unset or empty and fires with explicit opt-out", async () => {
+    for (const env of [{}, { NODE_RED_PROTECTED_FLOWS: "" }]) {
+      const state: FakeState = { flows: tabFlows(), rev: "rev-1", injectCalls: [], postCalls: 0 };
+      const { client } = await connect(
+        STAGE_IDENTITY,
+        baseOptions(state, { protectedFlows: () => protectedFlowsFromEnv(env) }),
+      );
+      const result = await callTool(client, "trigger_inject", { id: "inj_safe" });
+      expect(result.isError).toBe(true);
+      expect(result.json.code).toBe("ERR_PROTECTED_FLOW");
+      expect(state.injectCalls).toHaveLength(0);
+    }
+
+    const state: FakeState = { flows: tabFlows(), rev: "rev-1", injectCalls: [], postCalls: 0 };
+    const { client } = await connect(
+      STAGE_IDENTITY,
+      baseOptions(state, {
+        protectedFlows: () => protectedFlowsFromEnv({ NODE_RED_PROTECTED_FLOWS: "none" }),
+      }),
+    );
     const result = await callTool(client, "trigger_inject", { id: "inj_safe" });
     expect(result.isError).toBe(false);
     expect(state.injectCalls).toEqual([{ id: "inj_safe", payload: undefined }]);

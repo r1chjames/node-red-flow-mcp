@@ -1,4 +1,5 @@
 import { approvalBindingHash } from "../chit/client.js";
+import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
@@ -33,7 +34,7 @@ export interface RollbackOptions {
   healthConnectTimeoutMs?: number;
   approvalTimeoutMs?: number;
   pollIntervalMs?: number;
-  /** Protected tab ids/labels; defaults to none. */
+  /** Protected tab ids/labels; defaults to the env/file allowlist, which fails closed. */
   protectedFlows?: () => Set<string>;
   /** Caller note for the approval request; a protected rollback must flag "protected". */
   note?: string;
@@ -157,7 +158,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
       { flows: restoreFlows, ops: [] },
       {
         base_flows: stripCredentialValues(baseFlows),
-        protectedFlows: options.protectedFlows?.() ?? new Set<string>(),
+        protectedFlows: options.protectedFlows?.() ?? protectedFlowsFromEnv(),
       },
     ).protected_tabs;
   const protectedTabs = protectedTabsOf(live.flows);

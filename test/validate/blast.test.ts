@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { NodeRedNode } from "../../src/nodered/types.js";
 import { computeBlastRadius } from "../../src/validate/blast.js";
 import type { DraftInput, ValidateOptions } from "../../src/validate/types.js";
@@ -20,6 +20,18 @@ const tab = (id: string, label?: string, extra: Partial<NodeRedNode> = {}): Node
   type: "tab",
   ...(label !== undefined ? { label } : {}),
   ...extra,
+});
+
+let savedProtectedFlows: string | undefined;
+
+beforeEach(() => {
+  savedProtectedFlows = process.env.NODE_RED_PROTECTED_FLOWS;
+  process.env.NODE_RED_PROTECTED_FLOWS = "none";
+});
+
+afterEach(() => {
+  if (savedProtectedFlows === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
+  else process.env.NODE_RED_PROTECTED_FLOWS = savedProtectedFlows;
 });
 
 describe("computeBlastRadius", () => {
@@ -47,6 +59,28 @@ describe("computeBlastRadius", () => {
       if (saved === undefined) delete process.env.NODE_RED_PROTECTED_FLOWS;
       else process.env.NODE_RED_PROTECTED_FLOWS = saved;
     }
+  });
+
+  it("fails closed when the allowlist is unset or empty and honors explicit opt-out", () => {
+    delete process.env.NODE_RED_PROTECTED_FLOWS;
+    const unsetBlast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(unsetBlast.protected_flow).toBe(true);
+    expect(unsetBlast.protected_tabs).toEqual(["t1"]);
+
+    process.env.NODE_RED_PROTECTED_FLOWS = "";
+    const emptyBlast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(emptyBlast.protected_flow).toBe(true);
+    expect(emptyBlast.protected_tabs).toEqual(["t1"]);
+
+    process.env.NODE_RED_PROTECTED_FLOWS = "none";
+    const optOutBlast = computeBlastRadius(
+      makeDraft([tab("t1", "Solar"), { id: "n1", type: "function", z: "t1", func: "return msg;" }], ["n1"]),
+    );
+    expect(optOutBlast.protected_flow).toBe(false);
   });
 
   it("reports flows scope for a touched tab", () => {
@@ -237,5 +271,90 @@ describe("computeBlastRadius", () => {
     ]);
     const blast = computeBlastRadius(draft, { base_flows: base });
     expect(blast.touched_node_ids).toEqual(["added", "removed"]);
+  });
+
+  it("marks a config node referenced from a protected tab as protected", () => {
+    const blast = computeBlastRadius(
+      makeDraft(
+        [
+          tab("t1", "Heating"),
+          tab("t2", "Solar"),
+          { id: "cfg1", type: "mqtt-broker" },
+          { id: "n1", type: "mqtt in", z: "t1", broker: "cfg1" },
+          { id: "n2", type: "mqtt in", z: "t2", broker: "cfg1" },
+        ],
+        ["cfg1"],
+      ),
+      { protectedFlows: { labels: ["Heating"] } },
+    );
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toEqual(["t1"]);
+    expect(blast.touched_tab_ids).toContain("t1");
+  });
+
+  it("leaves a config node referenced only from an unprotected tab unprotected", () => {
+    const blast = computeBlastRadius(
+      makeDraft(
+        [
+          tab("t1", "Heating"),
+          tab("t2", "Solar"),
+          { id: "cfg1", type: "mqtt-broker" },
+          { id: "n2", type: "mqtt in", z: "t2", broker: "cfg1" },
+        ],
+        ["cfg1"],
+      ),
+      { protectedFlows: { labels: ["Heating"] } },
+    );
+    expect(blast.protected_flow).toBe(false);
+    expect(blast.protected_tabs).toEqual([]);
+  });
+
+  it("keeps a removed config node referenced from a protected tab protected", () => {
+    const base: NodeRedNode[] = [
+      tab("t1", "Heating"),
+      { id: "cfg1", type: "mqtt-broker" },
+      { id: "n1", type: "mqtt in", z: "t1", broker: "cfg1" },
+    ];
+    const blast = computeBlastRadius(
+      makeDraft([tab("t1", "Heating"), { id: "n1", type: "mqtt in", z: "t1", broker: "cfg1" }]),
+      { base_flows: base, protectedFlows: { labels: ["Heating"] } },
+    );
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toContain("t1");
+  });
+
+  it("follows transitive config-to-config references to protected tabs", () => {
+    const blast = computeBlastRadius(
+      makeDraft(
+        [
+          tab("t1", "Heating"),
+          { id: "tls1", type: "tls-config" },
+          { id: "cfg1", type: "mqtt-broker", tls: "tls1" },
+          { id: "n1", type: "mqtt in", z: "t1", broker: "cfg1" },
+        ],
+        ["tls1"],
+      ),
+      { protectedFlows: { labels: ["Heating"] } },
+    );
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toEqual(["t1"]);
+  });
+
+  it("follows config references from subflow members to protected tabs", () => {
+    const blast = computeBlastRadius(
+      makeDraft(
+        [
+          tab("t1", "Heating"),
+          { id: "cfg1", type: "mqtt-broker" },
+          { id: "sf1", type: "subflow" },
+          { id: "inner", type: "mqtt in", z: "sf1", broker: "cfg1" },
+          { id: "inst1", type: "subflow:sf1", z: "t1" },
+        ],
+        ["cfg1"],
+      ),
+      { protectedFlows: { labels: ["Heating"] } },
+    );
+    expect(blast.protected_flow).toBe(true);
+    expect(blast.protected_tabs).toContain("t1");
   });
 });

@@ -21,7 +21,7 @@ import {
   type ChitGatewayClient,
   type ChitRequestStatus,
 } from "../chit/client.js";
-import { anyProtectedFlowNode } from "../config/protected.js";
+import { anyProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
 import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
@@ -542,7 +542,7 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
     );
   }
 
-  const protectedIds = deps.protectedFlows?.() ?? new Set<string>();
+  const protectedIds = deps.protectedFlows?.() ?? protectedFlowsFromEnv();
   const validation = validateDraft(draft, {
     base_flows: stripCredentialValues(live.flows),
     protectedFlows: protectedIds,
@@ -705,7 +705,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
               { deploy_id: current.deploy_id, base_rev: current.base_rev, live_rev: live.rev },
             );
           }
-          const protectedIds = deps.protectedFlows?.() ?? new Set<string>();
+          const protectedIds = deps.protectedFlows?.() ?? protectedFlowsFromEnv();
           const validation = validateDraft(draft, {
             base_flows: stripCredentialValues(live.flows),
             protectedFlows: protectedIds,

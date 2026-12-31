@@ -113,11 +113,18 @@ integration("rollback against real Node-RED", () => {
       registry: new ToolRegistry(),
     };
     registerDraftTools(registrar, context, { client, store: draftStore });
-    registerDeployTools(registrar, context, { store: draftStore, client, stateStore, executor });
+    registerDeployTools(registrar, context, {
+      store: draftStore,
+      client,
+      stateStore,
+      executor,
+      protectedFlows: () => new Set(),
+    });
     registerInjectTools(registrar, context, {
       client,
       snapshotStore,
       comms,
+      protectedFlows: () => new Set(),
       eventWindowMs: 0,
       healthWatchMs: 500,
       healthPollIntervalMs: 50,

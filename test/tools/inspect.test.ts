@@ -127,7 +127,11 @@ async function connect(handler: MockHandler, options?: InspectToolsOptions): Pro
     identity: STDIO_IDENTITY,
     registry,
     audit: new AuditLog(join(tmp, "audit.jsonl")),
-    registerTools: (registrar, context) => registerInspectTools(registrar, context, options),
+    registerTools: (registrar, context) =>
+      registerInspectTools(registrar, context, {
+        protectedTabs: () => new Set(),
+        ...(options ?? {}),
+      }),
   });
   const client = new Client({ name: "inspect-test-client", version: "0.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
