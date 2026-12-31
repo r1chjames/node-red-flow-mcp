@@ -249,7 +249,11 @@ describe("inject tool registration", () => {
       properties: Record<string, unknown>;
       required?: string[];
     };
-    expect(Object.keys(rollbackSchema.properties).sort()).toEqual(["note", "snapshot_id"]);
+    expect(Object.keys(rollbackSchema.properties).sort()).toEqual([
+      "acknowledge_changes",
+      "note",
+      "snapshot_id",
+    ]);
     expect(rollbackSchema.required).toBeUndefined();
   });
 

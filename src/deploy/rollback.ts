@@ -1,6 +1,6 @@
 import { approvalBindingHash } from "../chit/client.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
-import { computeDraftDiff, stripCredentialValues } from "../diff/diff.js";
+import { CONFIG_FLOW_ID, computeDraftDiff, flowKeyOf, stripCredentialValues } from "../diff/diff.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type { SnapshotMetadata, SnapshotStore } from "../snapshots/store.js";
@@ -34,6 +34,7 @@ export interface RollbackOptions {
   healthConnectTimeoutMs?: number;
   approvalTimeoutMs?: number;
   pollIntervalMs?: number;
+  acknowledgeChanges?: boolean;
   /** Protected tab ids/labels; defaults to the env/file allowlist, which fails closed. */
   protectedFlows?: () => Set<string>;
   /** Caller note for the approval request; a protected rollback must flag "protected". */
@@ -42,6 +43,18 @@ export interface RollbackOptions {
   sleep?: (ms: number) => Promise<void>;
 }
 
+export interface AffectedNode {
+  id: string;
+  type: string;
+  name?: string;
+  change: "added" | "modified" | "removed";
+}
+export interface RollbackWarning {
+  node_id: string;
+  type: string;
+  name?: string;
+  message: string;
+}
 export interface RollbackResult {
   snapshot_id: string;
   restored_snapshot_id: string;
@@ -49,6 +62,7 @@ export interface RollbackResult {
   rev_after: string;
   approval: { backend: string; status: "approved"; chit_request_id?: string };
   health_watch: DeployHealthWatch;
+  warnings?: RollbackWarning[];
 }
 
 function selectTarget(
@@ -142,6 +156,51 @@ function touchedFromDiff(diff: ReturnType<typeof computeDraftDiff>): Set<string>
   return touched;
 }
 
+function nodeLabel(node: { id: string; type: string; name?: string }): string {
+  return `${node.id} (${node.type})${node.name !== undefined ? ` ${node.name}` : ""}`;
+}
+function changesSinceDeploy(
+  targetFlows: NodeRedNode[],
+  liveFlows: NodeRedNode[],
+): { affected: AffectedNode[]; warnings: RollbackWarning[] } {
+  const diff = computeDraftDiff(targetFlows, liveFlows, "");
+  const affected: AffectedNode[] = [];
+  const warnings: RollbackWarning[] = [];
+  for (const flow of diff.flows) {
+    for (const node of flow.added)
+      affected.push({
+        id: node.id,
+        type: node.type,
+        ...(node.name !== undefined ? { name: node.name } : {}),
+        change: "added",
+      });
+    for (const node of flow.modified)
+      affected.push({
+        id: node.id,
+        type: node.type,
+        ...(node.name !== undefined ? { name: node.name } : {}),
+        change: "modified",
+      });
+    for (const node of flow.removed) {
+      affected.push({
+        id: node.id,
+        type: node.type,
+        ...(node.name !== undefined ? { name: node.name } : {}),
+        change: "removed",
+      });
+      if (node.node !== undefined && flowKeyOf(node.node) === CONFIG_FLOW_ID) {
+        warnings.push({
+          node_id: node.id,
+          type: node.type,
+          ...(node.name !== undefined ? { name: node.name } : {}),
+          message: `restoring ${nodeLabel(node)} cannot restore its credentials: Node-RED deleted its stored credentials when the node was removed from the live flows`,
+        });
+      }
+    }
+  }
+  return { affected, warnings };
+}
+
 export async function rollbackFlows(options: RollbackOptions): Promise<RollbackResult> {
   const client = options.client;
   const store = options.snapshotStore;
@@ -150,6 +209,30 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
 
   const target = selectTarget(store, options.snapshotId);
   const live = await client.getFlows();
+  const { affected, warnings } = changesSinceDeploy(target.flows, live.flows);
+  const recordedRev = target.metadata.rev_after;
+  if (recordedRev !== undefined && live.rev !== recordedRev && options.acknowledgeChanges !== true) {
+    const list = affected.map((node) => `${nodeLabel(node)} [${node.change}]`).join(", ");
+    throw new McpError(
+      "ERR_STALE_REV",
+      `rollback to ${target.metadata.id} refused: live rev ${live.rev} differs from ${recordedRev} recorded after its deploy; ${
+        affected.length > 0
+          ? `${affected.length} node(s) changed since then: ${list}`
+          : "no node-level changes were detected"
+      }; pass acknowledge_changes: true to overwrite them`,
+      {
+        restored_snapshot_id: target.metadata.id,
+        expected_rev: recordedRev,
+        live_rev: live.rev,
+        affected_nodes: affected,
+        acknowledge: {
+          tool: "rollback",
+          args: { snapshot_id: target.metadata.id, acknowledge_changes: true },
+        },
+        ...(warnings.length > 0 ? { credential_warnings: warnings } : {}),
+      },
+    );
+  }
   const note = options.note ?? `rollback to ${target.metadata.id}`;
   // Credentials are never posted back, so they must not count as a touched protected flow.
   const restoreFlows = stripCredentialValues(target.flows);
@@ -267,6 +350,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
       deploymentType: "flows",
     });
     revAfter = post.rev;
+    store.recordRevAfter(safety.id, revAfter);
   } catch (error) {
     if (error instanceof McpError) {
       throw new McpError(error.code, `rollback to ${target.metadata.id} failed: ${error.message}`, {
@@ -334,5 +418,6 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
       ...(ticket.chit_request_id !== undefined ? { chit_request_id: ticket.chit_request_id } : {}),
     },
     health_watch: healthWatch,
+    ...(warnings.length > 0 ? { warnings } : {}),
   };
 }

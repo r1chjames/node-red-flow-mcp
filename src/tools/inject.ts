@@ -227,6 +227,10 @@ export function registerInjectTools(
         .min(1)
         .optional()
         .describe("snapshot id to restore; defaults to the latest deploy snapshot"),
+      acknowledge_changes: z
+        .boolean()
+        .optional()
+        .describe("confirm overwriting flows changed in the editor since the target deploy's recorded rev"),
       note: z
         .string()
         .min(1)
@@ -248,6 +252,7 @@ export function registerInjectTools(
           caller: context.identity.client,
           protectedFlows,
           ...(args.snapshot_id !== undefined ? { snapshotId: args.snapshot_id } : {}),
+          ...(args.acknowledge_changes !== undefined ? { acknowledgeChanges: args.acknowledge_changes } : {}),
           ...(args.note !== undefined ? { note: args.note } : {}),
           comms: getCommsSource(),
           ...(options.healthWatchMs !== undefined ? { healthWatchMs: options.healthWatchMs } : {}),

@@ -92,6 +92,20 @@ describe("SnapshotStore commit", () => {
     });
   });
 
+  it("records rev_after on an existing snapshot without touching flows", () => {
+    const store = new SnapshotStore({ repoPath: workRepo });
+    const snap = store.commitSnapshot({ flows: FLOWS, metadata: metadata("rev-1") });
+    const updated = store.recordRevAfter(snap.id, "rev-after-2");
+
+    expect(updated.rev_after).toBe("rev-after-2");
+    const read = store.readSnapshot(snap.id);
+    expect(read.metadata.rev_after).toBe("rev-after-2");
+    expect(read.metadata.rev_before).toBe("rev-1");
+    expect(read.flows).toEqual(FLOWS);
+    expect(store.listSnapshots().find((entry) => entry.id === snap.id)?.rev_after).toBe("rev-after-2");
+    expect(store.recordRevAfter(snap.id, "rev-after-2")).toEqual(updated);
+  });
+
   it("rolls back files and index when the commit fails in an empty repo", () => {
     const fixedNow = Date.parse("2025-03-01T00:00:00.000Z");
     const store = new SnapshotStore({ repoPath: workRepo, now: () => fixedNow });

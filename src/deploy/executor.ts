@@ -152,6 +152,7 @@ export class NodeRedDeployExecutor implements Executor {
     }
 
     const revAfter = post.rev;
+    store.recordRevAfter(snapshotId, revAfter);
     try {
       await this.client.getRuntimeState();
     } catch (error) {
