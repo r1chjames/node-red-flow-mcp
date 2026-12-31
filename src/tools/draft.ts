@@ -15,7 +15,7 @@ import { draftMetadata, type Draft, type DraftOpRecord } from "../draft/types.js
 import { McpError } from "../errors.js";
 import { layoutDraft } from "../layout/layout.js";
 import type { NodeRedNode } from "../nodered/types.js";
-import { PaletteCache, type PaletteSource } from "../palette/cache.js";
+import { PaletteCache, schemaMapForFlows, type PaletteSource } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import type { NodeSchemaLike } from "../validate/types.js";
 import { validateDraft } from "../validate/validate.js";
@@ -134,19 +134,6 @@ function geometryOps(before: NodeRedNode[], after: NodeRedNode[]): PatchOp[] {
     if (Object.keys(fields).length > 0) ops.push({ op: "update_node", id: node.id, fields });
   }
   return ops;
-}
-
-async function schemaMapForDraft(
-  draft: Draft,
-  source: PatchSchemaSource | undefined,
-): Promise<Map<string, NodeSchemaLike> | undefined> {
-  if (!source) return undefined;
-  const map = new Map<string, NodeSchemaLike>();
-  for (const type of new Set(draft.flows.map((node) => node.type))) {
-    const schema = await source.get(type);
-    if (schema) map.set(type, schema as unknown as NodeSchemaLike);
-  }
-  return map;
 }
 
 function stageTool<S extends z.ZodRawShape>(
@@ -451,7 +438,7 @@ export function registerDraftTools(
               source = getSchemas();
             }
           }
-          schemaMap = await schemaMapForDraft(draft, source);
+          schemaMap = source === undefined ? undefined : await schemaMapForFlows(draft.flows, source);
         } catch {
           schemaMap = undefined;
         }

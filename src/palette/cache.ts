@@ -1,4 +1,5 @@
-import type { NodeRedSettings, NodeSetInfo } from "../nodered/types.js";
+import type { NodeRedNode, NodeRedSettings, NodeSetInfo } from "../nodered/types.js";
+import type { NodeSchemaLike } from "../validate/types.js";
 import { extractPalette, type NodeSchema } from "./extractor.js";
 
 /** The Admin API calls the palette is built from. */
@@ -93,4 +94,22 @@ export class PaletteCache {
       if (this.inflight === promise) this.inflight = undefined;
     }
   }
+}
+
+/** Anything that resolves a palette schema by Node-RED node type (PaletteCache, PatchSchemaSource). */
+export interface SchemaSourceLike {
+  get(type: string): Promise<NodeSchemaLike | undefined>;
+}
+
+/** Palette schemas keyed by type for every node type present in `flows`. */
+export async function schemaMapForFlows(
+  flows: readonly NodeRedNode[],
+  source: SchemaSourceLike,
+): Promise<Map<string, NodeSchemaLike>> {
+  const map = new Map<string, NodeSchemaLike>();
+  for (const type of new Set(flows.map((node) => node.type))) {
+    const schema = await source.get(type);
+    if (schema) map.set(type, schema);
+  }
+  return map;
 }

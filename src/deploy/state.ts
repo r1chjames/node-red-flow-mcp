@@ -27,6 +27,8 @@ import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
 import type { Draft } from "../draft/types.js";
 import { McpError } from "../errors.js";
+import { schemaMapForFlows, type SchemaSourceLike } from "../palette/cache.js";
+import type { NodeSchemaLike } from "../validate/types.js";
 import { shutdown } from "../shutdown.js";
 import { validateDraft } from "../validate/validate.js";
 
@@ -427,6 +429,8 @@ export interface DeployDeps {
   stateStore: DeployStateStore;
   backend: ApprovalBackend;
   executor: Executor;
+  /** Palette schema source: deploys refuse to run when schemas cannot be loaded. */
+  schemas: SchemaSourceLike;
   protectedFlows?: () => Set<string>;
   now?: () => number;
   pollIntervalMs?: number;
@@ -518,6 +522,18 @@ function failureMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+async function deploySchemas(draft: Draft, deps: DeployDeps): Promise<Map<string, NodeSchemaLike>> {
+  try {
+    return await schemaMapForFlows(draft.flows, deps.schemas);
+  } catch (error) {
+    throw new McpError(
+      "ERR_SCHEMA_VALIDATION",
+      `palette schemas could not be loaded for draft ${draft.draft_id}; refusing to validate and deploy without them: ${failureMessage(error)}`,
+      { draft_id: draft.draft_id },
+    );
+  }
+}
+
 function settledResult(record: DeployState): AwaitDeployResult | undefined {
   if (record.status === "pending") return undefined;
   if (record.status === "denied" || record.status === "expired") throw approvalDeniedError(record);
@@ -551,6 +567,7 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
   const validation = validateDraft(draft, {
     base_flows: stripCredentialValues(live.flows),
     protectedFlows: protectedIds,
+    schemas: await deploySchemas(draft, deps),
   });
   if (!validation.ok) {
     const first = validation.errors[0];
@@ -716,6 +733,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
           const validation = validateDraft(draft, {
             base_flows: stripCredentialValues(live.flows),
             protectedFlows: protectedIds,
+            schemas: await deploySchemas(draft, deps),
           });
           if (!validation.ok) {
             const first = validation.errors[0];

@@ -159,6 +159,9 @@ function makeDeps(overrides: Partial<DeployDeps> = {}): DeployDeps {
       await Promise.resolve();
     },
     protectedFlows: () => new Set(),
+    schemas: {
+      get: async () => ({ defaults: {}, credentials: [], inputs: 1, outputs: { dynamic: false, count: 8 } }),
+    },
     ...overrides,
   };
 }
@@ -772,5 +775,103 @@ describe("chit backend", () => {
     expect(awaited.chit_request_id).toBe("req-9");
     expect(recoveredExecutor.calls).toHaveLength(1);
     expect(recoveredStore.get(deploy.deploy_id)?.status).toBe("executed");
+  });
+});
+
+describe("palette schema validation", () => {
+  const schemaFor = (
+    types: Record<
+      string,
+      {
+        defaults?: Record<string, { required?: boolean }>;
+        category?: string;
+        credentials?: string[];
+        inputs?: number;
+        outputs?: number;
+      }
+    >,
+  ): DeployDeps["schemas"] => ({ get: async (type: string) => types[type] });
+  const injectRequired = { defaults: { topic: { required: true } }, credentials: [], inputs: 0, outputs: 1 };
+  const injectSchema = { defaults: {}, credentials: [], inputs: 0, outputs: 1 };
+  const debugSchema = { defaults: {}, credentials: [], inputs: 1, outputs: 0 };
+
+  it("refuses draft_deploy when palette schemas cannot be loaded", async () => {
+    const error = await expectMcpRejection(
+      draftDeploy(
+        { draft_id: beginDraft(), ownerClient: OWNER, note: "no palette" },
+        makeDeps({
+          schemas: {
+            get: async () => {
+              throw new Error("palette endpoint unreachable");
+            },
+          },
+        }),
+      ),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(error.message).toMatch(/palette schemas could not be loaded/);
+    expect(error.message).toMatch(/palette endpoint unreachable/);
+    expect(executor.calls).toHaveLength(0);
+  });
+
+  it("deploys a draft that carries a third-party global config node", async () => {
+    const flows = [...changedFlows(), { id: "ui1", type: "ui_base", name: "UI Base" }];
+    live = { rev: BASE_REV, flows };
+    const deps = makeDeps({
+      schemas: schemaFor({
+        inject: injectSchema,
+        debug: debugSchema,
+        ui_base: { category: "config", defaults: {}, credentials: [], inputs: 0, outputs: 0 },
+      }),
+    });
+    const deploy = await draftDeploy(
+      { draft_id: beginDraft(flows), ownerClient: OWNER, note: "config node" },
+      deps,
+    );
+    expect(deploy.status).toBe("pending");
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("executed");
+  });
+
+  it("blocks draft_deploy when a required field is missing", async () => {
+    const error = await expectMcpRejection(
+      draftDeploy(
+        { draft_id: beginDraft(), ownerClient: OWNER, note: "missing field" },
+        makeDeps({ schemas: schemaFor({ inject: injectRequired, debug: debugSchema }) }),
+      ),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(error.details?.errors).toEqual(
+      expect.arrayContaining([expect.objectContaining({ message: expect.stringMatching(/topic/) })]),
+    );
+    expect(executor.calls).toHaveLength(0);
+  });
+
+  it("re-validates with schemas at await_deploy", async () => {
+    const flows = [...baseFlows().map((node) => (node.id === "n1" ? { ...node, topic: "start" } : node))];
+    live = { rev: BASE_REV, flows };
+    const deps = makeDeps({ schemas: schemaFor({ inject: injectRequired, debug: debugSchema }) });
+    const draftId = beginDraft(flows);
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "valid" }, deps);
+    const draft = draftStore.get(draftId, OWNER);
+    draft.flows = draft.flows.map((node) => {
+      if (node.id !== "n1") return node;
+      const rest = { ...node };
+      delete rest.topic;
+      return rest;
+    });
+    draft.seq += 1;
+    draftStore.save(draft);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("failed");
+    expect(awaited.error).toMatch(/failed re-validation before execution/);
+    expect(awaited.error).toMatch(/topic/);
+    expect(executor.calls).toHaveLength(0);
   });
 });

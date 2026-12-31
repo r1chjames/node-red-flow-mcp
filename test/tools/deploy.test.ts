@@ -23,6 +23,8 @@ import { SnapshotStore } from "../../src/snapshots/store.js";
 import { ToolRegistry } from "../../src/tiers.js";
 import type { CommsClientLike } from "../../src/tools/comms.js";
 import { registerDeployTools, type DeployToolsOptions } from "../../src/tools/deploy.js";
+import type { PatchSchemaSource } from "../../src/draft/patch.js";
+import { registerDraftTools } from "../../src/tools/draft.js";
 
 const OWNER = "deployer";
 const BASE_REV = "rev-1";
@@ -166,6 +168,9 @@ function baseOptions(overrides: Partial<DeployToolsOptions> = {}): DeployToolsOp
       await Promise.resolve();
     },
     protectedFlows: () => new Set(),
+    schemas: {
+      get: async () => ({ defaults: {}, credentials: [], inputs: 1, outputs: { dynamic: false, count: 8 } }),
+    },
     ...overrides,
   };
 }
@@ -194,8 +199,15 @@ async function connect(
     identity,
     registry,
     audit: new AuditLog(join(tmp, "audit.jsonl")),
-    registerTools: (registrar: ToolRegistrar, context: ServerContext) =>
-      registerDeployTools(registrar, context, options),
+    registerTools: (registrar: ToolRegistrar, context: ServerContext) => {
+      registerDeployTools(registrar, context, options);
+      registerDraftTools(registrar, context, {
+        store: options.store,
+        client: options.client,
+        schemas: options.schemas as unknown as PatchSchemaSource | undefined,
+        protectedFlows: options.protectedFlows,
+      });
+    },
   });
   const client = new Client({ name: "deploy-test-client", version: "0.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -542,6 +554,47 @@ describe("deploy tool registration", () => {
       protected_tabs: ["tab1"],
       backend: "none",
     });
+    expect(executor.count).toBe(0);
+  });
+});
+
+describe("draft validation parity", () => {
+  const requiredInjectSchemas = {
+    get: async (type: string) =>
+      type === "inject"
+        ? { defaults: { topic: { required: true } }, credentials: [], inputs: 0, outputs: 1 }
+        : type === "debug"
+          ? { defaults: {}, credentials: [], inputs: 1, outputs: 0 }
+          : undefined,
+  };
+
+  it("draft_validate and draft_deploy report the same errors for the same draft", async () => {
+    const draftId = draftStore.begin({
+      owner: { client: OWNER, tier: "deploy" },
+      base_rev: BASE_REV,
+      flows: baseFlows(),
+      description: "parity",
+    }).draft_id;
+    const { client } = await connect(DEPLOY_IDENTITY, baseOptions({ schemas: requiredInjectSchemas }));
+    const validated = await callTool(client, "draft_validate", { draft_id: draftId });
+    expect(validated.isError).toBe(false);
+    expect(validated.json.ok).toBe(false);
+    const errors = validated.json.errors as Array<Record<string, unknown>>;
+    expect(errors.length).toBeGreaterThan(0);
+    const deploy = await callTool(client, "draft_deploy", { draft_id: draftId, note: "parity" });
+    expect(deploy.isError).toBe(true);
+    expect(deploy.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    const details = deploy.json.details as { errors: unknown };
+    expect(details.errors).toEqual(errors);
+    expect(executor.count).toBe(0);
+  });
+
+  it("refuses draft_deploy when the client cannot serve a palette", async () => {
+    const { client } = await connect(DEPLOY_IDENTITY, baseOptions({ schemas: undefined }));
+    const deploy = await callTool(client, "draft_deploy", { draft_id: beginDraft(), note: "no palette" });
+    expect(deploy.isError).toBe(true);
+    expect(deploy.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(String(deploy.json.message)).toMatch(/palette schemas cannot be loaded/);
     expect(executor.count).toBe(0);
   });
 });
