@@ -536,7 +536,7 @@ function settledResult(record: DeployState): AwaitDeployResult | undefined {
 }
 
 export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Promise<DraftDeployResult> {
-  const draft = deps.draftStore.get(input.draft_id, input.ownerClient);
+  const draft = structuredClone(deps.draftStore.get(input.draft_id, input.ownerClient));
   const deploymentType = input.deployment_type ?? "nodes";
   const live = await deps.client.getFlows();
   if (live.rev !== draft.base_rev) {
@@ -701,7 +701,8 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
         let next: DeployState;
         let propagate: McpError | undefined;
         try {
-          const draft = deps.draftStore.get(current.draft_id, current.owner);
+          // Freeze the draft so a concurrent patch cannot change what is validated, hashed and posted (#80).
+          const draft = structuredClone(deps.draftStore.get(current.draft_id, current.owner));
           const live = await deps.client.getFlows();
           if (live.rev !== current.base_rev) {
             throw new McpError(

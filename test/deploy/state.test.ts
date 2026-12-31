@@ -364,6 +364,30 @@ describe("draftDeploy / awaitDeploy", () => {
     expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("failed");
   });
 
+  it("posts only the validated draft when it is patched during execution", async () => {
+    const draftId = beginDraft(changedFlows());
+    let recordedFlows: NodeRedNode[] = [];
+    const patchingExecutor: Executor = {
+      async execute(context: ExecutorContext): Promise<void> {
+        const draft = draftStore.get(context.draft.draft_id, OWNER);
+        draft.flows = baseFlows().map((node) => (node.id === "n1" ? { ...node, name: "Late Patch" } : node));
+        draft.seq += 1;
+        draftStore.save(draft);
+        await Promise.resolve();
+        recordedFlows = context.draft.flows;
+      },
+    };
+    const deps = makeDeps({ executor: patchingExecutor });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "patch later" }, deps);
+    const awaited = await awaitDeploy(
+      { deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 },
+      deps,
+    );
+    expect(awaited.status).toBe("executed");
+    expect(recordedFlows.find((node) => node.id === "n2")?.name).toBe("Changed Out");
+    expect(recordedFlows.some((node) => node.name === "Late Patch")).toBe(false);
+  });
+
   it("rejects an out-of-range await_deploy timeout", async () => {
     const draftId = beginDraft();
     const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "timeout" }, makeDeps());
