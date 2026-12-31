@@ -153,6 +153,12 @@ describe("ChitGatewayClient over HTTP", () => {
     });
   });
 
+  it("rejects a non-positive timeoutMs", () => {
+    expect(() => new ChitGatewayClient({ baseUrl: "http://127.0.0.1:1", token: "t", timeoutMs: 0 })).toThrow(
+      /timeoutMs/,
+    );
+  });
+
   it("throws on upstream HTTP errors and unknown statuses", async () => {
     mock = await startMockChit();
     const client = new ChitGatewayClient({ baseUrl: mock.url, token: "secret-token" });
@@ -166,5 +172,35 @@ describe("ChitGatewayClient over HTTP", () => {
       fetch: badFetch,
     });
     await expect(weird.pollStatus("req-1")).rejects.toThrow(/unknown status/);
+  });
+});
+
+describe("chit gateway request timeout", () => {
+  it("fails within the configured time when the gateway never responds", async () => {
+    const server = createServer(() => {
+      // Stalled gateway: accept the request and never respond.
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (typeof address !== "object" || address === null) throw new Error("mock chit not listening");
+    try {
+      const client = new ChitGatewayClient({
+        baseUrl: `http://127.0.0.1:${address.port}`,
+        token: "secret-token",
+        timeoutMs: 60,
+      });
+      const started = Date.now();
+      await expect(
+        client.requestAction({
+          deploy_id: "dep-1",
+          binding_hash: "h",
+          base_rev: "rev-1",
+          deployment_type: "nodes",
+        }),
+      ).rejects.toThrow(/chit gateway request_action timed out after 60ms/);
+      expect(Date.now() - started).toBeLessThan(2000);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });
