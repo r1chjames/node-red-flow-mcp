@@ -15,6 +15,7 @@ import { registerReadPrompts } from "./prompts/read.js";
 import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
 import { stopSharedDraftStore } from "./draft/store.js";
 import { stopSharedCommsClient } from "./tools/comms.js";
+import { shutdown } from "./shutdown.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
   name: string;
@@ -114,11 +115,11 @@ function registerTieredTool(
             issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
           });
         } else {
-          result = await definition.handler(parsed.data, context);
+          result = await shutdown.track(Promise.resolve(definition.handler(parsed.data, context)));
           outcome = resultOutcome(result);
         }
       } else {
-        result = await definition.handler(args, context);
+        result = await shutdown.track(Promise.resolve(definition.handler(args, context)));
         outcome = resultOutcome(result);
       }
     } catch (err) {
@@ -237,6 +238,13 @@ async function handle(
 
   if (url.pathname !== "/mcp") {
     res.writeHead(404).end();
+    return;
+  }
+
+  if (shutdown.shuttingDown) {
+    res
+      .writeHead(503, { "content-type": "application/json", connection: "close" })
+      .end(JSON.stringify({ error: "shutting_down", message: "sidecar is shutting down" }));
     return;
   }
 

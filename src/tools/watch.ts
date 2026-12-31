@@ -5,6 +5,7 @@ import { CommsAuthError, type CommsState } from "../comms/client.js";
 import { McpError, isMcpError } from "../errors.js";
 import { UpstreamError } from "../nodered/client.js";
 import type { FlowsResponse } from "../nodered/types.js";
+import { shutdown, type ShutdownGate } from "../shutdown.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { CommsUnavailableError, getSharedCommsClient, type CommsClientLike } from "./comms.js";
 import { clientFromEnv } from "./inspect.js";
@@ -22,6 +23,8 @@ export interface WatchToolsOptions {
   comms?: CommsClientLike | (() => CommsClientLike);
   /** Max time to wait for the /comms connection before failing. */
   connectTimeoutMs?: number;
+  /** Shutdown gate consulted by the capture window; defaults to the process-wide gate. */
+  gate?: ShutdownGate;
   /** Capture window timer; defaults to setTimeout. Tests inject an immediate/rejecting stub. */
   wait?: (ms: number) => Promise<void>;
 }
@@ -134,13 +137,8 @@ export function registerWatchTools(
   options: WatchToolsOptions = {},
 ): void {
   const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
-  const wait =
-    options.wait ??
-    ((ms: number) =>
-      new Promise<void>((resolve) => {
-        const handle = setTimeout(resolve, ms);
-        (handle as { unref?: () => void }).unref?.();
-      }));
+  const gate = options.gate ?? shutdown;
+  const wait = options.wait ?? ((ms: number) => gate.sleep(ms).then(() => undefined));
   const getClient = (): WatchClient => options.client ?? clientFromEnv();
   const getComms = (): CommsClientLike =>
     typeof options.comms === "function" ? options.comms() : (options.comms ?? getSharedCommsClient());
@@ -190,6 +188,7 @@ export function registerWatchTools(
         const cursor = comms.buffer.nextSeq();
         const toggled: string[] = [];
         let events: CommsEvent[] = [];
+        let interrupted = false;
         let failure: unknown;
 
         try {
@@ -200,6 +199,7 @@ export function registerWatchTools(
             await client.debugToggle(target.id, true);
           }
           await wait(args.seconds * 1000);
+          interrupted = gate.shuttingDown;
           const watched = new Set(ids);
           events = comms.buffer
             .snapshotSince(cursor)
@@ -223,6 +223,7 @@ export function registerWatchTools(
         return {
           connected: true,
           seconds: args.seconds,
+          ...(interrupted ? { interrupted_by_shutdown: true } : {}),
           node_ids: ids,
           count: events.length,
           dropped: comms.buffer.stats().categories.debug.dropped,
