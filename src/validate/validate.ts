@@ -1,4 +1,5 @@
 import { parse } from "acorn";
+import type { ErrorCode } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { computeBlastRadius, isConfigNode, isStructuralNode, schemaLookup } from "./blast.js";
 import { checkJsonata } from "./jsonata.js";
@@ -251,6 +252,66 @@ function isProtectedStoreCount(options: ValidateOptions): boolean {
   if (!stores) return false;
   if (Array.isArray(stores)) return stores.length > 1;
   return (stores.global?.length ?? 0) + (stores.flow?.length ?? 0) > 1;
+}
+
+/** Stable JSON for comparing one node between the draft and the live base. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record)
+      .filter((key) => record[key] !== undefined)
+      .sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "undefined";
+}
+
+const DEMOTABLE_CODES = new Set<ErrorCode>([
+  "ERR_SCHEMA_VALIDATION",
+  "ERR_UNKNOWN_NODE_TYPE",
+  "ERR_CONFIG_REF_MISSING",
+  "ERR_WIRE_PORT_OOB",
+  "ERR_CROSS_TAB_WIRE",
+  "ERR_JS_SYNTAX",
+  "ERR_JSONATA_SYNTAX",
+]);
+
+function errorKey(error: ValidationError): string {
+  return JSON.stringify([error.code, error.node_id ?? null, error.field ?? null, error.message]);
+}
+
+/**
+ * An error the live base already reports on a node the draft leaves identical is
+ * reported as a warning instead: a deploy must not be blocked by a problem that
+ * already exists on an untouched node. Errors the draft itself causes on an
+ * untouched node (for example a wire to a node the draft removed) are kept.
+ */
+function demotePreExistingErrors(
+  errors: ValidationError[],
+  warnings: ValidationWarning[],
+  flows: NodeRedNode[],
+  base: NodeRedNode[],
+  baseErrors: ValidationError[],
+): ValidationError[] {
+  const baseJson = new Map(base.map((node) => [node.id, canonicalJson(node)] as const));
+  const draftJson = new Map(flows.map((node) => [node.id, canonicalJson(node)] as const));
+  const baseKeys = new Set(baseErrors.map(errorKey));
+  return errors.filter((error) => {
+    const nodeId = error.node_id;
+    if (nodeId === undefined || !DEMOTABLE_CODES.has(error.code)) return true;
+    const before = baseJson.get(nodeId);
+    if (before === undefined || draftJson.get(nodeId) !== before) return true;
+    if (!baseKeys.has(errorKey(error))) return true;
+    warnings.push({
+      code: "pre_existing_error",
+      message: `${error.message} (already present on untouched live node '${nodeId}')`,
+      node_id: nodeId,
+      ...(error.field !== undefined ? { field: error.field } : {}),
+      original_code: error.code,
+    });
+    return false;
+  });
 }
 
 export function validateDraft(draft: DraftInput, options: ValidateOptions = {}): ValidateResult {
@@ -688,8 +749,15 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
     });
   }
 
+  let blocking = errors;
+  if (options.base_flows !== undefined && errors.length > 0) {
+    const baseOptions: ValidateOptions = { ...options };
+    delete baseOptions.base_flows;
+    const baseErrors = validateDraft({ flows: base, ops: [] }, baseOptions).errors;
+    blocking = demotePreExistingErrors(errors, warnings, flows, base, baseErrors);
+  }
   const blast_radius = computeBlastRadius(draft, options);
-  return { ok: errors.length === 0, errors, warnings, blast_radius };
+  return { ok: blocking.length === 0, errors: blocking, warnings, blast_radius };
 }
 
 function checkConfigRef(

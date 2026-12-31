@@ -608,3 +608,48 @@ describe("validateDraft warnings", () => {
     expect(warn?.node_ids?.sort()).toEqual(["m1", "m2"]);
   });
 });
+
+describe("pre-existing errors on untouched live nodes", () => {
+  const baseFlows: NodeRedNode[] = [tab("t1"), { id: "f1", type: "function", z: "t1", wires: [[]] }];
+
+  it("demotes an error on an untouched live node to a warning", () => {
+    const result = validateDraft(makeDraft(baseFlows), { schemas, base_flows: baseFlows });
+    expect(result.ok).toBe(true);
+    expect(result.errors).toHaveLength(0);
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: "pre_existing_error",
+          node_id: "f1",
+          original_code: "ERR_SCHEMA_VALIDATION",
+        }),
+      ]),
+    );
+  });
+
+  it("keeps the error when the draft changes that node", () => {
+    const changed = baseFlows.map((node) => (node.id === "f1" ? { ...node, name: "Renamed" } : node));
+    const result = validateDraft(makeDraft(changed), { schemas, base_flows: baseFlows });
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.node_id === "f1" && e.message.includes("func"))).toBe(true);
+  });
+
+  it("keeps the error when no live base is supplied", () => {
+    const result = validateDraft(makeDraft(baseFlows), { schemas });
+    expect(result.ok).toBe(false);
+  });
+
+  it("keeps an error the draft causes on an untouched node", () => {
+    const base: NodeRedNode[] = [
+      tab("t1"),
+      { id: "n1", type: "inject", z: "t1", wires: [["d1"]] },
+      { id: "d1", type: "debug", z: "t1", wires: [[]] },
+    ];
+    const draftFlows = base.filter((node) => node.id !== "d1");
+    const result = validateDraft(makeDraft(draftFlows), { schemas, base_flows: base });
+    expect(result.ok).toBe(false);
+    expect(result.errors.some((e) => e.node_id === "n1" && e.message.includes("Wire target 'd1'"))).toBe(
+      true,
+    );
+  });
+});

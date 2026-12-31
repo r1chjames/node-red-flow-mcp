@@ -13,6 +13,8 @@ import {
 } from "../deploy/state.js";
 import type { FlowSource } from "../draft/session.js";
 import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
+import { McpError } from "../errors.js";
+import { PaletteCache, type PaletteSource, type SchemaSourceLike } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { SnapshotStore } from "../snapshots/store.js";
 import { getSharedCommsClient, type CommsClientLike } from "./comms.js";
@@ -23,6 +25,10 @@ export interface DeployToolsOptions {
   store?: DraftStore;
   /** Read-only live flow source for rev/preview/validation; defaults to NODERED_URL/NODERED_TOKEN. */
   client?: FlowSource;
+  /** Override the palette schema source used to validate drafts (tests). */
+  schemas?: SchemaSourceLike;
+  /** Shared palette cache invalidated by admin install/remove; defaults to one tied to `client`. */
+  cache?: PaletteCache;
   stateStore?: DeployStateStore;
   backend?: ApprovalBackend;
   executor?: Executor;
@@ -91,6 +97,25 @@ export function registerDeployTools(
 ): void {
   const getDraftStore = (): DraftStore => options.store ?? getSharedDraftStore();
   const getFlowSource = (): FlowSource => options.client ?? clientFromEnv();
+
+  let schemas = options.schemas;
+  const getSchemas = (): SchemaSourceLike => {
+    if (schemas) return schemas;
+    if (options.cache) {
+      schemas = options.cache;
+      return schemas;
+    }
+    const resolved = (options.client ?? clientFromEnv()) as FlowSource & Partial<PaletteSource>;
+    if (typeof resolved.getNodes !== "function" || typeof resolved.getNodesHtml !== "function") {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        "palette schemas cannot be loaded: a palette-capable Node-RED client is required to validate a draft",
+        {},
+      );
+    }
+    schemas = new PaletteCache({ source: resolved as PaletteSource });
+    return schemas;
+  };
   const getStateStore = (): DeployStateStore => options.stateStore ?? getSharedStateStore();
   const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
   const protectedFlows = options.protectedFlows ?? (() => protectedFlowsFromEnv());
@@ -122,6 +147,7 @@ export function registerDeployTools(
     stateStore: getStateStore(),
     backend: getBackend(),
     executor: getExecutor(),
+    schemas: getSchemas(),
     protectedFlows,
     ...(options.now !== undefined ? { now: options.now } : {}),
     ...(options.pollIntervalMs !== undefined ? { pollIntervalMs: options.pollIntervalMs } : {}),
