@@ -17,8 +17,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dataDirFromEnv } from "../config/paths.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { isTier } from "../tiers.js";
@@ -35,7 +35,7 @@ let tmpCounter = 0;
 
 export function draftDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.NODERED_DRAFT_DIR?.trim();
-  return configured || join(tmpdir(), "node-red-flow-mcp", "drafts");
+  return configured || join(dataDirFromEnv(env), "drafts");
 }
 
 // Validates after multiplication so an env like 1e308 falls back instead of overflowing to Infinity.

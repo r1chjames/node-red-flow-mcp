@@ -37,14 +37,20 @@ function createClient(baseUrl: string, token = "test-token"): NodeRedClient {
 }
 
 describe("NodeRedClient construction", () => {
-  it("rejects missing baseUrl, missing token, invalid URL and non-http protocols", () => {
+  it("rejects missing baseUrl, invalid URL and non-http protocols", () => {
     expect(() => new NodeRedClient({ baseUrl: "", token: "t" })).toThrow(Error);
-    expect(() => new NodeRedClient({ baseUrl: "http://127.0.0.1:1", token: "" })).toThrow(Error);
     expect(() => new NodeRedClient({ baseUrl: "not a url", token: "t" })).toThrow(Error);
     expect(() => new NodeRedClient({ baseUrl: "ftp://127.0.0.1:1", token: "t" })).toThrow(Error);
     expect(() => new NodeRedClient({ baseUrl: "http://127.0.0.1:1", token: "t", timeoutMs: 0 })).toThrow(
       /timeoutMs/,
     );
+  });
+
+  it("sends no Authorization header without a token and names the setting on 401", async () => {
+    mock = await startMockNodeRed(() => ({ status: 401, body: {} }));
+    const err = await captureUpstreamError(new NodeRedClient({ baseUrl: mock.baseUrl }).getSettings());
+    expect(mock.requests[0]?.headers.authorization).toBeUndefined();
+    expect(err.message).toContain("NODERED_TOKEN");
   });
 
   it("strips trailing slashes from baseUrl", async () => {

@@ -16,21 +16,27 @@ milestones.
 
 ## Configuration
 
-| Variable                | Default                            | Purpose                                                                                                                   |
-| ----------------------- | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `MCP_TRANSPORT`         | `http`                             | `http`, `stdio`, `both` or `none`. `none` and unknown values refuse to start. `--stdio` overrides it to `stdio`.          |
-| `MCP_CLIENTS_FILE`      | required for HTTP                  | JSON file of bearer tokens and tiers. Startup fails fast when it is missing, unreadable or invalid.                       |
-| `AUDIT_LOG_PATH`        | `audit.jsonl`                      | Append-only JSONL audit log; arguments are stored only as a SHA-256 hash.                                                 |
-| `AUDIT_LOG_MAX_BYTES`   | `5242880`                          | Rotates the audit log to numbered `.1`, `.2`, … before a record would exceed this size (up to 5 kept generations).        |
-| `PORT`                  | `3000`                             | HTTP listen port for `/mcp` and `/healthz`.                                                                               |
-| `NODERED_URL`           | `http://127.0.0.1:1880`            | Admin API v2 base URL of the Node-RED instance the sidecar inspects.                                                      |
-| `NODERED_TOKEN`         | required for tools                 | Node-RED admin token, held only by the sidecar. Tool calls return a clear `isError` result when it is unset.              |
-| `LOKI_URL`              | unset                              | Loki base URL for `get_logs` (`/loki/api/v1/query_range`). Unset keeps the tool registered and returns a clear `isError`. |
-| `LOKI_TOKEN`            | unset                              | Optional bearer token sent to Loki as `Authorization: Bearer`; never logged or echoed in errors.                          |
-| `LOKI_NAMESPACE`        | unset                              | Optional LogQL selector label `namespace` for `get_logs`; escaped as a quoted string.                                     |
-| `LOKI_APP`              | `node-red`                         | LogQL selector label `app` for `get_logs`; escaped as a quoted string.                                                    |
-| `NODERED_DRAFT_DIR`     | `$TMPDIR/node-red-flow-mcp/drafts` | Directory for persisted staged drafts (JSON, 0600 perms); default sits outside the repo.                                  |
-| `NODERED_DRAFT_TTL_MIN` | `60`                               | Draft TTL in minutes before `ERR_DRAFT_EXPIRED`; expired drafts are swept on access and on a background timer.            |
+| Variable                   | Default                                       | Purpose                                                                                                                   |
+| -------------------------- | --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| `MCP_TRANSPORT`            | `http`                                        | `http`, `stdio`, `both` or `none`. `none` and unknown values refuse to start. `--stdio` overrides it to `stdio`.          |
+| `MCP_TOKEN`                | unset                                         | Bearer token for a single HTTP client. HTTP needs this or `MCP_CLIENTS_FILE`.                                             |
+| `MCP_TOKEN_TIER`           | `read`                                        | Tier for `MCP_TOKEN`: `read`, `stage`, `deploy` or `admin`.                                                               |
+| `MCP_CLIENTS_FILE`         | unset                                         | JSON file of bearer tokens and tiers, for several clients. Startup fails when it is unreadable or invalid.                |
+| `MCP_STDIO_TIER`           | `read`                                        | Tier for the stdio client. Anything above `read` lets the local MCP client change flows.                                  |
+| `DATA_DIR`                 | `~/.node-red-flow-mcp` (`/data` in the image) | Holds the audit log, drafts, deploy state and flow snapshots.                                                             |
+| `AUDIT_LOG_PATH`           | `$DATA_DIR/audit.jsonl`                       | Append-only JSONL audit log; arguments are stored only as a SHA-256 hash.                                                 |
+| `SNAPSHOT_REPO_PATH`       | `$DATA_DIR/snapshots`                         | Git repository for pre-deploy flow snapshots. Created when missing or empty.                                              |
+| `AUDIT_LOG_MAX_BYTES`      | `5242880`                                     | Rotates the audit log to numbered `.1`, `.2`, … before a record would exceed this size (up to 5 kept generations).        |
+| `PORT`                     | `3000`                                        | HTTP listen port for `/mcp` and `/healthz`.                                                                               |
+| `NODERED_URL`              | `http://127.0.0.1:1880`                       | Admin API v2 base URL of the Node-RED instance the sidecar inspects.                                                      |
+| `NODERED_TOKEN`            | unset                                         | Node-RED access token, held only by this server. Needed when Node-RED has `adminAuth`.                                    |
+| `NODE_RED_PROTECTED_FLOWS` | unset: every flow is protected                | Comma-separated tab ids or names that must never change, or `none`. **Deploys are refused until this is set.**            |
+| `LOKI_URL`                 | unset                                         | Loki base URL for `get_logs` (`/loki/api/v1/query_range`). Unset keeps the tool registered and returns a clear `isError`. |
+| `LOKI_TOKEN`               | unset                                         | Optional bearer token sent to Loki as `Authorization: Bearer`; never logged or echoed in errors.                          |
+| `LOKI_NAMESPACE`           | unset                                         | Optional LogQL selector label `namespace` for `get_logs`; escaped as a quoted string.                                     |
+| `LOKI_APP`                 | `node-red`                                    | LogQL selector label `app` for `get_logs`; escaped as a quoted string.                                                    |
+| `NODERED_DRAFT_DIR`        | `$DATA_DIR/drafts`                            | Directory for staged drafts (JSON, 0600 perms).                                                                           |
+| `NODERED_DRAFT_TTL_MIN`    | `60`                                          | Draft TTL in minutes before `ERR_DRAFT_EXPIRED`; expired drafts are swept on access and on a background timer.            |
 
 A minimal `clients.json` (keep it out of git and mount it into the sidecar):
 

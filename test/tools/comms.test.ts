@@ -442,29 +442,6 @@ describe("comms error handling", () => {
     expect(emptySince.json.code).toBe("ERR_SCHEMA_VALIDATION");
   });
 
-  it("returns a structured error when NODERED_TOKEN is missing", async () => {
-    const savedUrl = process.env.NODERED_URL;
-    const savedToken = process.env.NODERED_TOKEN;
-    try {
-      setSharedCommsClient(undefined);
-      process.env.NODERED_URL = "http://127.0.0.1:1880";
-      delete process.env.NODERED_TOKEN;
-      const { client } = await connectServer((registrar, context) => registerCommsTools(registrar, context));
-      for (const tool of ["get_debug", "get_status"]) {
-        const result = await callTool(client, tool);
-        expect(result.isError).toBe(true);
-        expect(result.json).toMatchObject({ upstream: true });
-        expect(String(result.json.message)).toContain("NODERED_TOKEN");
-      }
-    } finally {
-      setSharedCommsClient(undefined);
-      if (savedUrl === undefined) delete process.env.NODERED_URL;
-      else process.env.NODERED_URL = savedUrl;
-      if (savedToken === undefined) delete process.env.NODERED_TOKEN;
-      else process.env.NODERED_TOKEN = savedToken;
-    }
-  });
-
   it("returns a structured error when NODERED_URL is malformed", async () => {
     const savedUrl = process.env.NODERED_URL;
     const savedToken = process.env.NODERED_TOKEN;

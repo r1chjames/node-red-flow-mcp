@@ -25,7 +25,8 @@ export const DEFAULT_INSTALL_TIMEOUT_MS = 300_000;
 
 export interface NodeRedClientOptions {
   baseUrl: string;
-  token: string;
+  /** Unset for a Node-RED without `adminAuth`. */
+  token?: string;
   /** Per-request timeout in ms; defaults to DEFAULT_REQUEST_TIMEOUT_MS. */
   timeoutMs?: number;
   /** Timeout for module installs (slow on network storage); defaults to DEFAULT_INSTALL_TIMEOUT_MS. */
@@ -94,7 +95,13 @@ function assertNoEmptyCredentials(node: { id: string; [key: string]: unknown }):
   }
 }
 
-function upstreamError(status: number, method: string, path: string, body: string): McpError | UpstreamError {
+function upstreamError(
+  status: number,
+  method: string,
+  path: string,
+  body: string,
+  hasToken: boolean,
+): McpError | UpstreamError {
   let detail = body.trim();
   let upstreamCode: string | undefined;
   try {
@@ -121,7 +128,9 @@ function upstreamError(status: number, method: string, path: string, body: strin
 
   let message: string;
   if (status === 401 || status === 403) {
-    message = `Node-RED ${method} ${path} returned ${status}: Node-RED rejected the sidecar's admin token (not the client tier)`;
+    message = hasToken
+      ? `Node-RED ${method} ${path} returned ${status}: Node-RED rejected the sidecar's admin token (not the client tier)`
+      : `Node-RED ${method} ${path} returned ${status}: this Node-RED needs a login; the operator must set NODERED_TOKEN on the sidecar`;
   } else if (status === 404 || status === 410) {
     message = `Node-RED ${method} ${path} returned ${status}: not found (wrong route or id)`;
   } else if (status === 408 || status === 429) {
@@ -146,15 +155,14 @@ function toInjectProps(payload: Record<string, unknown>): Array<{ p: string; v: 
 
 export class NodeRedClient {
   readonly baseUrl: string;
-  private readonly token: string;
+  private readonly token?: string;
   private readonly timeoutMs: number;
   private readonly installTimeoutMs: number;
 
   constructor(options: NodeRedClientOptions) {
     const baseUrl = options.baseUrl.trim();
-    const token = options.token.trim();
+    const token = options.token?.trim() || undefined;
     if (!baseUrl) throw new Error("NodeRedClient requires a non-empty baseUrl");
-    if (!token) throw new Error("NodeRedClient requires a non-empty token");
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     const installTimeoutMs = options.installTimeoutMs ?? DEFAULT_INSTALL_TIMEOUT_MS;
@@ -183,7 +191,7 @@ export class NodeRedClient {
     const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
     const signal = AbortSignal.timeout(timeoutMs);
     const headers = new Headers(opts.headers);
-    headers.set("Authorization", `Bearer ${this.token}`);
+    if (this.token) headers.set("Authorization", `Bearer ${this.token}`);
     headers.set("Node-RED-API-Version", "v2");
     headers.set("Accept", opts.accept === "html" ? "text/html" : "application/json");
     let body: string | undefined;
@@ -212,7 +220,7 @@ export class NodeRedClient {
     }
 
     if (!response.ok) {
-      throw upstreamError(response.status, method, path, text);
+      throw upstreamError(response.status, method, path, text, this.token !== undefined);
     }
     if (opts.accept === "html") {
       return text as T;

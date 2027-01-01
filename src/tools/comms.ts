@@ -12,7 +12,7 @@ import { McpError } from "../errors.js";
 import type { NodeRedClient } from "../nodered/client.js";
 import { redactSecrets } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import { clientFromEnv } from "./inspect.js";
+import { clientFromEnv, connectionFromEnv } from "../nodered/connection.js";
 import { invoke, readTool } from "./shared.js";
 
 export interface CommsClientLike {
@@ -35,7 +35,6 @@ export interface CommsToolsOptions {
   waitTimeoutMs?: number;
 }
 
-const DEFAULT_NODERED_URL = "http://127.0.0.1:1880";
 const DEFAULT_WAIT_TIMEOUT_MS = 1000;
 
 let sharedClient: CommsClientLike | undefined;
@@ -52,16 +51,9 @@ export function stopSharedCommsClient(): void {
   }
 }
 
-/** Mirrors inspect tools: NODERED_TOKEN is required for tool calls (README). */
 export function getSharedCommsClient(): CommsClientLike {
   if (sharedClient === undefined) {
-    const baseUrl = process.env.NODERED_URL?.trim() || DEFAULT_NODERED_URL;
-    const token = process.env.NODERED_TOKEN?.trim();
-    if (!token) {
-      throw new Error(
-        "node-red-flow-mcp: NODERED_TOKEN is not configured; cannot reach the Node-RED /comms WebSocket",
-      );
-    }
+    const { baseUrl, token } = connectionFromEnv();
     sharedClient = new CommsClient({ url: commsUrlFromBaseUrl(baseUrl), token });
   }
   return sharedClient;

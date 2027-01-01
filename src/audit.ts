@@ -11,7 +11,8 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { dirname } from "node:path";
+import { dirname, join } from "node:path";
+import { dataDirFromEnv } from "./config/paths.js";
 
 export const DEFAULT_AUDIT_MAX_BYTES = 5 * 1024 * 1024;
 export const DEFAULT_AUDIT_MAX_FILES = 5;
@@ -71,7 +72,7 @@ export class AuditLog {
   static fromEnv(env: NodeJS.ProcessEnv = process.env): AuditLog {
     const configured = Number(env.AUDIT_LOG_MAX_BYTES);
     const maxBytes = Number.isInteger(configured) && configured > 0 ? configured : DEFAULT_AUDIT_MAX_BYTES;
-    return new AuditLog(env.AUDIT_LOG_PATH ?? "audit.jsonl", maxBytes);
+    return new AuditLog(env.AUDIT_LOG_PATH?.trim() || join(dataDirFromEnv(env), "audit.jsonl"), maxBytes);
   }
 
   private rotate(): void {

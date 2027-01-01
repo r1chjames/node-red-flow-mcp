@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClientStore } from "../src/auth.js";
-import { startHttpServer } from "../src/server.js";
+import { loadClientsFromEnv, startHttpServer, stdioIdentityFromEnv } from "../src/server.js";
 
 function errorFrom(fn: () => unknown): Error {
   try {
@@ -170,10 +170,37 @@ describe("auth", () => {
 
   it("fails fast when MCP_CLIENTS_FILE is unset or unreadable", async () => {
     delete process.env.MCP_CLIENTS_FILE;
-    await expect(startHttpServer(0)).rejects.toThrow(/MCP_CLIENTS_FILE/);
+    await expect(startHttpServer(0)).rejects.toThrow(/MCP_TOKEN .*MCP_CLIENTS_FILE/);
 
     process.env.MCP_CLIENTS_FILE = join(tmp, "does-not-exist.json");
     await expect(startHttpServer(0)).rejects.toThrow(/failed to read clients file/);
     expect(http).toBeUndefined();
+  });
+});
+
+describe("single-client and stdio settings", () => {
+  it("accepts one client from MCP_TOKEN, read-only unless a tier is given", () => {
+    expect(loadClientsFromEnv({ MCP_TOKEN: "secret" }).authorize("secret")).toEqual({
+      client: "default",
+      tier: "read",
+    });
+    const deploy = loadClientsFromEnv({ MCP_TOKEN: "secret", MCP_TOKEN_TIER: "deploy" });
+    expect(deploy.authorize("secret")?.tier).toBe("deploy");
+    expect(deploy.authorize("other")).toBeUndefined();
+  });
+
+  it("refuses an unknown tier or two sources of clients", () => {
+    expect(() => loadClientsFromEnv({ MCP_TOKEN: "secret", MCP_TOKEN_TIER: "root" })).toThrow(
+      /MCP_TOKEN_TIER/,
+    );
+    expect(() => loadClientsFromEnv({ MCP_TOKEN: "secret", MCP_CLIENTS_FILE: "/c.json" })).toThrow(
+      /not both/,
+    );
+  });
+
+  it("keeps stdio read-only unless MCP_STDIO_TIER grants more", () => {
+    expect(stdioIdentityFromEnv({}).tier).toBe("read");
+    expect(stdioIdentityFromEnv({ MCP_STDIO_TIER: "deploy" })).toEqual({ client: "stdio", tier: "deploy" });
+    expect(() => stdioIdentityFromEnv({ MCP_STDIO_TIER: "root" })).toThrow(/MCP_STDIO_TIER/);
   });
 });

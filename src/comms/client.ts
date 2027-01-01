@@ -12,8 +12,8 @@ export class CommsAuthError extends Error {
   readonly code = "ERR_COMMS_AUTH";
   readonly reason: string;
 
-  constructor(reason: string) {
-    super(`Node-RED /comms authentication failed: ${reason}`);
+  constructor(reason: string, hint = "") {
+    super(`Node-RED /comms authentication failed: ${reason}${hint}`);
     this.name = "CommsAuthError";
     this.reason = reason;
   }
@@ -453,7 +453,12 @@ export class CommsClient {
 
   private failAuth(reason: string): void {
     const alreadyFailed = this.state === "auth_failed";
-    const error = new CommsAuthError(reason);
+    const error = new CommsAuthError(
+      reason,
+      this.hasToken()
+        ? ""
+        : " (this Node-RED needs a login; the operator must set NODERED_TOKEN on the sidecar)",
+    );
     this.authError = error;
     this.lastError = error;
     this.clearReconnectTimer();

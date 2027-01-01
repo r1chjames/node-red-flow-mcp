@@ -723,8 +723,8 @@ describe("error surfacing", () => {
     expect(settings.text).toContain("not found");
   });
 
-  it("reports missing NODERED_TOKEN as a clear isError while keeping tools listed", async () => {
-    mock = await startMockNodeRed(standardHandler());
+  it("names NODERED_TOKEN when Node-RED needs a login, while keeping tools listed", async () => {
+    mock = await startMockNodeRed(() => ({ status: 401, body: {} }));
     process.env.NODERED_URL = mock.baseUrl;
     delete process.env.NODERED_TOKEN;
     const registry = new ToolRegistry();

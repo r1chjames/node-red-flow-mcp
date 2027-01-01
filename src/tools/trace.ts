@@ -2,7 +2,7 @@ import { z } from "zod";
 import { McpError } from "../errors.js";
 import type { ProbeEvent, ProbeEventsQuery, ProbeEventsResponse } from "../nodered/types.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import { clientFromEnv } from "./inspect.js";
+import { clientFromEnv } from "../nodered/connection.js";
 import { invoke, readTool } from "./shared.js";
 
 /** The Node-RED operations needed by the trace tool. */

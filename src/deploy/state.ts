@@ -13,7 +13,6 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   approvalBindingHash,
@@ -21,7 +20,12 @@ import {
   type ChitGatewayClient,
   type ChitRequestStatus,
 } from "../chit/client.js";
-import { anyProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
+import { dataDirFromEnv } from "../config/paths.js";
+import {
+  anyProtectedFlowNode,
+  protectedFlowHint,
+  protectedFlows as protectedFlowsFromEnv,
+} from "../config/protected.js";
 import { computeDraftDiff, credentialChangeDigest, stripCredentialValues } from "../diff/diff.js";
 import type { FlowSource } from "../draft/session.js";
 import type { DraftStore } from "../draft/store.js";
@@ -231,7 +235,7 @@ export class NoopExecutor implements Executor {
 
 export function deployStateDirFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   const configured = env.DEPLOY_STATE_DIR?.trim();
-  return configured || join(tmpdir(), "node-red-flow-mcp", "deploys");
+  return configured || join(dataDirFromEnv(env), "deploys");
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -651,7 +655,7 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
     if (deps.backend.kind !== "chit") {
       throw new McpError(
         "ERR_PROTECTED_FLOW",
-        `draft ${draft.draft_id} touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none): edit the flow in the Node-RED editor, or enable Chit (DEPLOY_APPROVAL=chit)`,
+        `draft ${draft.draft_id} touches protected flow(s) [${tabsLabel}]: ${protectedFlowHint(protectedIds)}`,
         { draft_id: draft.draft_id, protected_tabs: protectedTabs, backend: deps.backend.kind },
       );
     }
@@ -831,7 +835,7 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
               "ERR_PROTECTED_FLOW",
               deps.backend.kind === "chit"
                 ? `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}] that were not protected at draft_deploy; submit a new draft_deploy whose note flags "protected" so Chit approval can be requested`
-                : `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
+                : `deploy ${current.deploy_id} now touches protected flow(s) [${tabsLabel}]: ${protectedFlowHint(protectedIds)}`,
               {
                 deploy_id: current.deploy_id,
                 protected_tabs: newlyProtected,
