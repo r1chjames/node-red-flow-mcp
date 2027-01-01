@@ -327,7 +327,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackO
     const requestId = randomUUID();
     const changedTabs = plannedDiff.flows.filter((flow) => flow.changed).map((flow) => flow.label);
     const request: ApprovalRequest = {
-      deploy_id: `rollback-${requestId}`,
+      deploy_id: `rollback-${target.metadata.id}`,
       binding_hash: approvalBindingHash({
         diff: plannedDiff,
         base_rev: live.rev,
