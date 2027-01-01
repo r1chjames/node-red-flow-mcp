@@ -1,0 +1,41 @@
+services:
+  node-red:
+    image: nodered/node-red:5-debian
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${NODERED_PORT:-1880}:1880"
+    volumes:
+      - node-red-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:1880/ >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+
+  node-red-flow-mcp:
+    image: ghcr.io/r1chjames/node-red-flow-mcp:latest
+    restart: unless-stopped
+    depends_on:
+      node-red:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MCP_PORT:-3000}:3000"
+    volumes:
+      - mcp-data:/data
+      # For multiple clients with different tiers, mount a clients.json and set
+      # MCP_CLIENTS_FILE=/etc/node-red-flow-mcp/clients.json instead of MCP_TOKEN.
+      # - ./clients.json:/etc/node-red-flow-mcp/clients.json:ro
+    environment:
+      NODERED_URL: http://node-red:1880
+      MCP_TOKEN: "${MCP_TOKEN:?set MCP_TOKEN in .env (for example openssl rand -hex 24)}"
+      MCP_TOKEN_TIER: ${MCP_TOKEN_TIER:-read}
+      NODE_RED_PROTECTED_FLOWS: ${NODE_RED_PROTECTED_FLOWS:-}
+      # If Node-RED has adminAuth enabled, set either a username/password pair or a static token:
+      # NODERED_USERNAME: ${NODERED_USERNAME:-}
+      # NODERED_PASSWORD: ${NODERED_PASSWORD:-}
+      # NODERED_TOKEN: ${NODERED_TOKEN:-}
+
+volumes:
+  node-red-data:
+  mcp-data:
