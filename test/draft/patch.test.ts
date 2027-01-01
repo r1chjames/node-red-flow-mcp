@@ -330,16 +330,25 @@ describe("tab and subflow ops", () => {
     );
   });
 
-  it("remove_tab requires force for non-empty flows and removes contained nodes", async () => {
+  it("remove_tab requires admin tier, force for non-empty flows, and removes contained nodes", async () => {
     const draft = beginDraft();
+    for (const tier of ["stage", "deploy"] as const) {
+      await expectPatchError(
+        patch(draft.draft_id, [{ op: "remove_tab", id: "tab_old", force: true }], { callerTier: tier }),
+        "ERR_TIER_FORBIDDEN",
+        0,
+      );
+      expect(nodeById(draft, "tab_old")).toBeDefined();
+    }
+
     await expectPatchError(
-      patch(draft.draft_id, [{ op: "remove_tab", id: "tab_old" }]),
+      patch(draft.draft_id, [{ op: "remove_tab", id: "tab_old" }], { callerTier: "admin" }),
       "ERR_SCHEMA_VALIDATION",
       0,
     );
     expect(nodeById(draft, "tab_old")).toBeDefined();
 
-    await patch(draft.draft_id, [{ op: "remove_tab", id: "tab_old", force: true }]);
+    await patch(draft.draft_id, [{ op: "remove_tab", id: "tab_old", force: true }], { callerTier: "admin" });
     expect(nodeById(draft, "tab_old")).toBeUndefined();
     expect(nodeById(draft, "n_old")).toBeUndefined();
   });
@@ -371,11 +380,11 @@ describe("tab and subflow ops", () => {
     expect(nodeById(draft, id)).toMatchObject({ name: "Renamed", category: "X" });
 
     await expectPatchError(
-      patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util" }]),
+      patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util" }], { callerTier: "admin" }),
       "ERR_SCHEMA_VALIDATION",
       0,
     );
-    await patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util", force: true }]);
+    await patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util", force: true }], { callerTier: "admin" });
     expect(nodeById(draft, "sf_util")).toBeUndefined();
     expect(nodeById(draft, "sf_member")).toBeUndefined();
     expect(nodeById(draft, "n_sf_inst")).toBeUndefined();
@@ -389,7 +398,7 @@ describe("scoped flow isolation", () => {
       draft.flows.filter((node) => node.z === "tab_hot_water" || node.id === "tab_hot_water"),
     );
     const error = await expectPatchError(
-      patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util", force: true }]),
+      patch(draft.draft_id, [{ op: "remove_tab", id: "sf_util", force: true }], { callerTier: "admin" }),
       "ERR_SCHEMA_VALIDATION",
       0,
     );

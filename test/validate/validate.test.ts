@@ -387,6 +387,31 @@ describe("validateDraft hard errors", () => {
     expect(codes(inPlace)).not.toContain("ERR_CREDENTIAL_RISK");
   });
 
+  it("requires new tabs to deploy disabled only when base flows are supplied", () => {
+    const baseFlows: NodeRedNode[] = [tab("t1"), tab("t2")];
+    const enabled = validateDraft(makeDraft([...baseFlows, tab("t3")]), {
+      schemas,
+      base_flows: baseFlows,
+    });
+    expect(enabled.ok).toBe(false);
+    expect(enabled.errors).toContainEqual(
+      expect.objectContaining({
+        code: "ERR_SCHEMA_VALIDATION",
+        node_id: "t3",
+        field: "d",
+      }),
+    );
+
+    const disabled = validateDraft(makeDraft([...baseFlows, { ...tab("t3"), d: true }]), {
+      schemas,
+      base_flows: baseFlows,
+    });
+    expect(disabled.ok).toBe(true);
+
+    const withoutBase = validateDraft(makeDraft([tab("t1"), tab("t2"), tab("t3")]), { schemas });
+    expect(withoutBase.ok).toBe(true);
+  });
+
   it("reports ERR_JS_SYNTAX with line and column for function scripts", () => {
     const result = validateDraft(
       makeDraft([tab("t1"), { id: "f", type: "function", z: "t1", func: "var x = 1;\nreturn (;" }]),
