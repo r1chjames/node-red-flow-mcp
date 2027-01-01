@@ -33,7 +33,7 @@ Defaults written as `RED.settings.get("key", …)` are resolved from `GET /setti
 
 Rejected: listing the unsafe patterns (mutation, aliasing, `eval`, patched globals) and resolving everything else. Each review found another escape. It also defended against the wrong thing: palette scripts are only parsed, never run, and they come from modules that already run inside Node-RED with full privileges. The goal is accuracy, not containing a hostile module.
 
-Cache in `src/palette/cache.ts`: TTL 5 minutes, injectable clock, single in-flight refresh, explicit `invalidate()` for a future `install_module`; failures are not cached. Tool registration lives in `src/tools/palette.ts`, wired from `registerAllTools` at the read tier.
+Cache in `src/palette/cache.ts`: TTL 5 minutes, injectable clock, single in-flight refresh, explicit `invalidate()` for module installs and removals; one cache per process (`getSharedPaletteCache`), because the HTTP transport registers the tools again for every request; failures are not cached. Extraction takes seconds of CPU on a real palette, so it runs in a worker thread (`src/palette/extract-in-worker.ts`, #115) with a 60-second timeout; on the main thread it stopped `/healthz` from answering. Under vitest, which runs the TypeScript sources, it runs inline because a worker needs compiled JavaScript. Tool registration lives in `src/tools/palette.ts`, wired from `registerAllTools` at the read tier.
 
 ## Consequences
 

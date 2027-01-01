@@ -1,6 +1,7 @@
 import type { NodeRedNode, NodeRedSettings, NodeSetInfo } from "../nodered/types.js";
 import type { NodeSchemaLike } from "../validate/types.js";
-import { extractPalette, type NodeSchema } from "./extractor.js";
+import { extract } from "./extract-in-worker.js";
+import type { NodeSchema } from "./extractor.js";
 
 /** The Admin API calls the palette is built from. */
 export interface PaletteSource {
@@ -77,7 +78,7 @@ export class PaletteCache {
           return undefined;
         }),
       ]);
-      const schemas = extractPalette(html, nodeSets, settings);
+      const schemas = await extract({ html, nodeSets, ...(settings !== undefined ? { settings } : {}) });
       return {
         schemas,
         byType: new Map(schemas.map((schema) => [schema.type, schema])),
