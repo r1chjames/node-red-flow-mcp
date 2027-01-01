@@ -882,7 +882,13 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
             deps.stateStore.save(next);
             throw error;
           }
-          if (error instanceof McpError && error.code === "ERR_POST_DEPLOY_ERRORS") propagate = error;
+          if (
+            error instanceof McpError &&
+            (error.code === "ERR_POST_DEPLOY_ERRORS" ||
+              (error.code === "ERR_APPROVAL_DENIED" && error.details?.rollback !== undefined))
+          ) {
+            propagate = error;
+          }
         }
         deps.stateStore.save(next);
         if (propagate !== undefined) throw propagate;

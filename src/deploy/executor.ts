@@ -169,6 +169,7 @@ export class NodeRedDeployExecutor implements Executor {
       );
       await this.evaluatePostDeployErrors({
         deployId: deploy.deploy_id,
+        owner: deploy.owner,
         touched,
         snapshotId,
         revBefore: live.rev,
@@ -186,6 +187,7 @@ export class NodeRedDeployExecutor implements Executor {
         ? { skipped: true, reason: watch.reason }
         : await this.watchHealth({
             deployId: deploy.deploy_id,
+            owner: deploy.owner,
             touched,
             snapshotId,
             revBefore: live.rev,
@@ -198,6 +200,7 @@ export class NodeRedDeployExecutor implements Executor {
 
   private async watchHealth(args: {
     deployId: string;
+    owner: string;
     touched: Set<string>;
     snapshotId: string;
     revBefore: string;
@@ -228,6 +231,7 @@ export class NodeRedDeployExecutor implements Executor {
         );
         await this.evaluatePostDeployErrors({
           deployId: args.deployId,
+          owner: args.owner,
           touched: args.touched,
           snapshotId: args.snapshotId,
           revBefore: args.revBefore,
@@ -254,6 +258,7 @@ export class NodeRedDeployExecutor implements Executor {
    */
   private async evaluatePostDeployErrors(args: {
     deployId: string;
+    owner: string;
     touched: Set<string>;
     snapshotId: string;
     revBefore: string;
@@ -270,7 +275,7 @@ export class NodeRedDeployExecutor implements Executor {
         client: this.client,
         snapshotStore: store,
         backend: this.backendSource?.() ?? approvalBackendFromEnv(),
-        caller: this.caller ?? args.deployId,
+        caller: this.caller ?? args.owner,
         protectedFlows: this.protectedFlows,
         errors: args.errorCount,
         deployId: args.deployId,
