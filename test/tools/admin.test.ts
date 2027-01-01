@@ -619,7 +619,15 @@ describe("install_module", () => {
       expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
     }
 
-    const badVersions = ["file:/tmp/x", "https://example.com/x.tgz", "1.0.0 || ", "latest", "1.0.0; rm -rf"];
+    const badVersions = [
+      "file:/tmp/x",
+      "https://example.com/x.tgz",
+      "1.0.0 || ",
+      "latest",
+      "1.0.0; rm -rf",
+      "1.0.0 - ^2.0.0",
+      "1.0.0-foo..bar",
+    ];
     for (const version of badVersions) {
       const result = await callTool(client, "install_module", { module: FIXTURE_MODULE, version });
       expect(result.isError).toBe(true);
@@ -641,10 +649,22 @@ describe("install_module", () => {
       version: ">=1.0.0 <2.0.0",
     });
     expect(ranged.isError).toBe(false);
+    const wildcard = await callTool(client, "install_module", {
+      module: FIXTURE_MODULE,
+      version: "* || 1.0.0",
+    });
+    expect(wildcard.isError).toBe(false);
+    const hyphen = await callTool(client, "install_module", {
+      module: FIXTURE_MODULE,
+      version: "1.0.0 - 2.0.0",
+    });
+    expect(hyphen.isError).toBe(false);
 
     expect(state.installCalls).toEqual([
       { module: "@scope/pkg", version: "^1.2.0" },
       { module: FIXTURE_MODULE, version: ">=1.0.0 <2.0.0" },
+      { module: FIXTURE_MODULE, version: "* || 1.0.0" },
+      { module: FIXTURE_MODULE, version: "1.0.0 - 2.0.0" },
     ]);
   });
 

@@ -44,22 +44,23 @@ const moduleNameSchema = z
     { message: "must be an npm package name: name or @scope/name with letters, digits, . _ -" },
   );
 
-// npm version or range: optional comparator, numeric parts with optional x/X/*, prerelease/build tags. No URLs, paths or dist-tags.
-const VERSION_PATTERN =
-  /^(?:\^|~|>=|<=|>|<|=)?v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+// npm version or range: numeric parts with optional x/X/*, prerelease/build tags. No URLs, paths or dist-tags.
+const VERSION_CORE =
+  /^(?:v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\*|[xX](?:\.[xX])*)$/;
+const VERSION_COMPARATOR = /^(?:\^|~|>=|<=|>|<|=)/;
+const isVersionToken = (token: string): boolean => VERSION_CORE.test(token.replace(VERSION_COMPARATOR, ""));
 const versionSchema = z
   .string()
   .min(1)
   .refine(
     (value) =>
-      value === "*" ||
       value.split("||").every((part) => {
         const clause = part.trim();
         if (clause === "") return false;
         const hyphen = clause.split(/\s+-\s+/);
         if (hyphen.length > 2) return false;
-        if (hyphen.length === 2) return hyphen.every((v) => VERSION_PATTERN.test(v.trim()));
-        return clause.split(/\s+/).every((comparator) => VERSION_PATTERN.test(comparator));
+        if (hyphen.length === 2) return hyphen.every((endpoint) => VERSION_CORE.test(endpoint.trim()));
+        return clause.split(/\s+/).every(isVersionToken);
       }),
     { message: "must be an npm version or range, e.g. 1.2.3, ^1.2.0 or >=1.0.0 <2.0.0" },
   );
