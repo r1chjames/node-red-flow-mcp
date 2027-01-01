@@ -27,7 +27,7 @@ milestones.
 | `NODERED_TOKEN`         | required for tools                 | Node-RED admin token, held only by the sidecar. Tool calls return a clear `isError` result when it is unset.              |
 | `LOKI_URL`              | unset                              | Loki base URL for `get_logs` (`/loki/api/v1/query_range`). Unset keeps the tool registered and returns a clear `isError`. |
 | `LOKI_TOKEN`            | unset                              | Optional bearer token sent to Loki as `Authorization: Bearer`; never logged or echoed in errors.                          |
-| `LOKI_NAMESPACE`        | `smart-home`                       | LogQL selector label `namespace` for `get_logs`; escaped as a quoted string.                                              |
+| `LOKI_NAMESPACE`        | unset                              | Optional LogQL selector label `namespace` for `get_logs`; escaped as a quoted string.                                     |
 | `LOKI_APP`              | `node-red`                         | LogQL selector label `app` for `get_logs`; escaped as a quoted string.                                                    |
 | `NODERED_DRAFT_DIR`     | `$TMPDIR/node-red-flow-mcp/drafts` | Directory for persisted staged drafts (JSON, 0600 perms); default sits outside the repo.                                  |
 | `NODERED_DRAFT_TTL_MIN` | `60`                               | Draft TTL in minutes before `ERR_DRAFT_EXPIRED`; expired drafts are swept on access and on a background timer.            |
@@ -69,3 +69,7 @@ npm run start:stdio
 - `.github/workflows/image.yml` — multi-arch (`linux/amd64`, `linux/arm64`) image to
   `ghcr.io/r1chjames/node-red-flow-mcp` on `main` and `v*` tags.
 - Real Node-RED container integration tests are CI-only and tracked in #14.
+
+## License
+
+[Apache-2.0](LICENSE). Not affiliated with the Node-RED project or the OpenJS Foundation.

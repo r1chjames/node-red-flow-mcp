@@ -11,22 +11,19 @@
 
 ## Context
 
-The vault note left one decision open before M1: point `jp5lab/flow-otter` and
+One decision was open before M1: point `jp5lab/flow-otter` and
 `fx/mcp-node-red` at a throwaway Node-RED and see whether either already covers enough of
 M1–M3 to fork or wrap instead of writing our own sidecar. The spike also had to answer
 whether `GET /nodes` with `Accept: text/html` actually returns parseable
 `RED.nodes.registerType(...)` definitions — the basis of `get_node_schema` (#9).
 
-The Paseo dev pod has no Docker daemon, so the throwaway Node-RED runs in the reference
-workflow `.github/workflows/spike.yml`. It starts the pinned service container, loads a
+The throwaway Node-RED ran in a one-off GitHub Actions workflow, since removed. It starts the pinned service container, loads a
 representative fixture over Admin API v2 (a tab, an `mqtt-broker` config node, an `inject`,
 a `switch` with two rules/two effective outputs, a `function` node, and a `subflow`
 definition with one in/out wired through an internal `function`), probes rev/409, curls
 `GET /nodes` in both formats, parses the HTML palette with the TypeScript parser, and
 drives both candidate MCP servers over stdio against the same container. The workflow run
-and logs are the evidence captured below; the workflow is kept in the repo as a reference
-spike (workflow_dispatch, branch-scoped push trigger) and is not part of the required
-`ci.yml` / `integration.yml` gate.
+and logs are the evidence captured below.
 
 ## Decision
 
