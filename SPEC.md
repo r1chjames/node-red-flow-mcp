@@ -187,7 +187,7 @@ and are returned as written.
 | `draft_begin`    | `stage` | `flow_ids?`, `description?`                       | Snapshots live flows + `base_rev` into a TTL'd draft; returns `{draft_id, base_rev, expires_at}`     |
 | `draft_patch`    | `stage` | `draft_id`, `ops[]`                               | Applies an ordered, atomic batch of ops; rolls the draft back in memory if any op fails              |
 | `draft_layout`   | `stage` | `draft_id`, `flow_id?`, `relayout_all?=false`     | Layered DAG layout snapped to the `20px` grid; preserves existing coordinates unless `relayout_all`  |
-| `draft_validate` | `stage` | `draft_id`, `deployment_type?=nodes\|flows\|full` | Full validation suite → `{ok, errors[], warnings[], blast_radius}`                                   |
+| `draft_validate` | `stage` | `draft_id`, `deployment_type?=nodes\|flows\|full` | Full validation suite → `{ok, errors[], warnings[], blast_radius}`; skipped checks are warnings      |
 | `draft_diff`     | `stage` | `draft_id`, `format?=summary\|detailed\|mermaid`  | Node/field diff with unified body diffs, or a Mermaid flowchart                                      |
 | `draft_export`   | `stage` | `draft_id`, `flow_id?`                            | Paste-ready Node-RED JSON for manual import in the editor                                            |
 | `draft_rebase`   | `stage` | `draft_id`                                        | Re-fetches live `{rev, flows}` after `ERR_STALE_REV` and replays compatible ops, reporting conflicts |

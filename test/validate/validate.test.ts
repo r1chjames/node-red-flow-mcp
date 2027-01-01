@@ -711,3 +711,33 @@ describe("pre-existing errors on untouched live nodes", () => {
     );
   });
 });
+
+// Link nodes as Node-RED 5.0.10 declares them: `[]` marks a list of node ids.
+describe("link node references", () => {
+  const link = (config_type: string): NodeSchemaLike => ({
+    defaults: { links: { value: [], type: "config", config_type } },
+    outputs: { dynamic: false, count: 1 },
+  });
+  const linkSchemas = { "link in": link("link out[]"), "link out": link("link in[]"), debug: {} };
+  const flows = (links: string[]): NodeRedNode[] => [
+    tab("t1"),
+    tab("t2"),
+    { id: "out", type: "link out", z: "t1", links },
+    { id: "in", type: "link in", z: "t2", links: ["out"], wires: [["d"]] },
+    { id: "d", type: "debug", z: "t2" },
+  ];
+
+  it("accepts a valid link pair", () => {
+    expect(validateDraft(makeDraft(flows(["in"])), { schemas: linkSchemas }).errors).toEqual([]);
+  });
+
+  it.each([
+    ["missing", "nope"],
+    ["wrong-type", "d"],
+  ])("rejects a link to a %s node", (_name, target) => {
+    const { errors } = validateDraft(makeDraft(flows(["in", target])), { schemas: linkSchemas });
+    expect(errors).toMatchObject([
+      { code: "ERR_CONFIG_REF_MISSING", node_id: "out", field: "links", config_type: "link in" },
+    ]);
+  });
+});

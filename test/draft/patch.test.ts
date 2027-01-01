@@ -76,6 +76,13 @@ const schemasByName: Record<string, PatchNodeSchema> = {
     inputs: 1,
     outputs: { dynamic: false, count: 0 },
   },
+  // Node-RED declares `links` as "link in[]": a list of link in nodes.
+  "link out": {
+    defaults: { links: { value: [], type: "config", config_type: "link in[]", required: false } },
+    credentials: [],
+    inputs: 1,
+    outputs: { dynamic: false, count: 0 },
+  },
   debug: {
     defaults: {
       name: { value: "", type: "string", required: false },
@@ -489,6 +496,18 @@ describe("node ops", () => {
       op: "false",
       pause: "10",
     });
+  });
+
+  it("add_node accepts links to link in nodes only", async () => {
+    const draft = beginDraft({ flow_ids: ["tab_heating"] });
+    await expectPatchError(
+      patch(draft.draft_id, [{ op: "add_node", z: "tab_heating", type: "link out", links: ["cfg_ha"] }]),
+      "ERR_CONFIG_REF_MISSING",
+      0,
+    );
+    await patch(draft.draft_id, [
+      { op: "add_node", z: "tab_heating", type: "link out", links: ["n_link_in"] },
+    ]);
   });
 
   it("add_node rejects unknown types, missing z, out-of-scope z, missing required fields, bad config refs and blank credentials", async () => {

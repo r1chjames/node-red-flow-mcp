@@ -348,3 +348,82 @@ describe("draft_begin and draft_discard via tools", () => {
     expect(flow?.protected).toBe(true);
   });
 });
+
+describe("draft_validate skipped checks", () => {
+  // n_broken already has a broken broker reference in the live flows; the draft does not touch it.
+  const flows = [
+    { id: "tab_1", type: "tab", label: "One" },
+    { id: "n_broken", type: "mqtt in", z: "tab_1", broker: "gone", topic: "a", wires: [[]] },
+  ];
+  const schemas = {
+    get: async () => ({
+      defaults: { broker: { type: "config", config_type: "mqtt-broker" } },
+      credentials: [],
+    }),
+  };
+
+  async function validate(
+    getFlows: () => Promise<{ rev: string; flows: typeof flows }>,
+    overrides: Partial<DraftToolsOptions> = {},
+  ): Promise<{ ok: boolean; warnings: Array<{ code: string; message: string }> }> {
+    let begun = false;
+    const source = {
+      getFlows: async () => {
+        if (begun) return getFlows();
+        begun = true;
+        return { rev: "r1", flows };
+      },
+    };
+    const { client } = await connect(AUTHOR_A, {
+      client: source,
+      store,
+      schemas,
+      ...overrides,
+    } as DraftToolsOptions);
+    const { json } = await callTool(client, "draft_begin", {});
+    const result = await callTool(client, "draft_validate", { draft_id: String(json.draft_id) });
+    return result.json as unknown as Awaited<ReturnType<typeof validate>>;
+  }
+
+  it("accepts a draft that leaves a broken live node alone", async () => {
+    const result = await validate(async () => ({ rev: "r1", flows }));
+    expect(result.ok).toBe(true);
+    expect(result.warnings.map((warning) => warning.code)).toContain("pre_existing_error");
+    expect(result.warnings.map((warning) => warning.code)).not.toContain("baseline_unavailable");
+  });
+
+  it("says so when the live flows cannot be read", async () => {
+    const result = await validate(async () => {
+      throw new Error("fetch failed");
+    });
+    expect(result.ok).toBe(false);
+    expect(result.warnings[0]).toMatchObject({
+      code: "baseline_unavailable",
+      message: expect.stringContaining("fetch failed") as string,
+    });
+  });
+
+  it("points at draft_rebase when the live flows have changed", async () => {
+    const result = await validate(async () => ({ rev: "r2", flows }));
+    expect(result.warnings[0]).toMatchObject({
+      code: "baseline_unavailable",
+      message: expect.stringContaining("draft_rebase") as string,
+      base_rev: "r1",
+      live_rev: "r2",
+    });
+  });
+
+  it("says so when the palette cannot be read", async () => {
+    const result = await validate(async () => ({ rev: "r1", flows }), {
+      schemas: {
+        get: async () => {
+          throw new Error("palette down");
+        },
+      },
+    });
+    expect(result.warnings[0]).toMatchObject({
+      code: "palette_unavailable",
+      message: expect.stringContaining("palette down") as string,
+    });
+  });
+});
