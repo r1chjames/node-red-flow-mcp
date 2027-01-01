@@ -44,6 +44,26 @@ const moduleNameSchema = z
     { message: "must be an npm package name: name or @scope/name with letters, digits, . _ -" },
   );
 
+// npm version or range: optional comparator, numeric parts with optional x/X/*, prerelease/build tags. No URLs, paths or dist-tags.
+const VERSION_PATTERN =
+  /^(?:\^|~|>=|<=|>|<|=)?v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+const versionSchema = z
+  .string()
+  .min(1)
+  .refine(
+    (value) =>
+      value === "*" ||
+      value.split("||").every((part) => {
+        const clause = part.trim();
+        if (clause === "") return false;
+        const hyphen = clause.split(/\s+-\s+/);
+        if (hyphen.length > 2) return false;
+        if (hyphen.length === 2) return hyphen.every((v) => VERSION_PATTERN.test(v.trim()));
+        return clause.split(/\s+/).every((comparator) => VERSION_PATTERN.test(comparator));
+      }),
+    { message: "must be an npm version or range, e.g. 1.2.3, ^1.2.0 or >=1.0.0 <2.0.0" },
+  );
+
 const RUNTIME_STATE_WARNING =
   "set_runtime_state stops or starts the entire Node-RED flow runtime (all flows, not just one tab). On Longhorn-backed /data, cold-starting a stopped Node-RED pod can take up to 600s.";
 
@@ -193,8 +213,8 @@ export function registerAdminTools(
     "install_module",
     "Install a Node-RED node module via POST /nodes (optional version) and invalidate the palette cache on success. Requires admin tier and approval. The call waits for npm install to finish: under Longhorn-backed /data this can take minutes, so no short timeout is applied.",
     {
-      module: z.string().min(1).describe("module name or in-container local path to install"),
-      version: z.string().min(1).optional().describe("optional version to install"),
+      module: moduleNameSchema.describe("npm package name to install"),
+      version: versionSchema.optional().describe("optional npm version or range to install"),
     },
     (args) =>
       invoke(async () => {

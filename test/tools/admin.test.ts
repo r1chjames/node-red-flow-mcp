@@ -600,6 +600,54 @@ describe("install_module", () => {
     expect(state.installCalls).toEqual([{ module: FIXTURE_MODULE }]);
   });
 
+  it("refuses URLs, git sources, paths and malformed versions before any HTTP call", async () => {
+    const state = freshState();
+    const { client } = await connect({ state });
+
+    const badModules = [
+      "https://example.com/evil.tgz",
+      "git+https://github.com/evil/module.git",
+      "git://github.com/evil/module.git",
+      "/data/mcp-fixture",
+      "../flows",
+      "a/b",
+      "file:/tmp/module",
+    ];
+    for (const module of badModules) {
+      const result = await callTool(client, "install_module", { module });
+      expect(result.isError).toBe(true);
+      expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+
+    const badVersions = ["file:/tmp/x", "https://example.com/x.tgz", "1.0.0 || ", "latest", "1.0.0; rm -rf"];
+    for (const version of badVersions) {
+      const result = await callTool(client, "install_module", { module: FIXTURE_MODULE, version });
+      expect(result.isError).toBe(true);
+      expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    }
+
+    expect(mock?.requests).toHaveLength(0);
+    expect(state.installCalls).toEqual([]);
+  });
+
+  it("accepts a scoped package name and semver ranges", async () => {
+    const state = freshState();
+    const { client } = await connect({ state });
+
+    const scoped = await callTool(client, "install_module", { module: "@scope/pkg", version: "^1.2.0" });
+    expect(scoped.isError).toBe(false);
+    const ranged = await callTool(client, "install_module", {
+      module: FIXTURE_MODULE,
+      version: ">=1.0.0 <2.0.0",
+    });
+    expect(ranged.isError).toBe(false);
+
+    expect(state.installCalls).toEqual([
+      { module: "@scope/pkg", version: "^1.2.0" },
+      { module: FIXTURE_MODULE, version: ">=1.0.0 <2.0.0" },
+    ]);
+  });
+
   it("shares the palette cache with draft tools so install invalidation reaches draft_patch add_node", async () => {
     const state = freshState();
     state.onInstall = () => addFixtureModule(state);
