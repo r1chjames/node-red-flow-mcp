@@ -10,17 +10,29 @@ export interface ChitApprovalRequest {
   base_rev: string;
   deployment_type: string;
   note?: string;
+  /** Who or what is asking, shown to the approver. */
+  caller?: string;
+  /** Credential-free description of the change, shown to the approver. */
+  diff_summary?: string;
+  /** Tabs/flow labels the change touches. */
+  affected_tabs?: string[];
+  /** True when the change touches a protected flow (invariant 8). */
+  protected?: boolean;
 }
 
 export interface ChitRequestCreated {
   request_id: string;
   status: ChitRequestStatus;
+  /** Echoed by the gateway when it binds the request; checked against the request hash. */
+  binding_hash?: string;
 }
 
 export interface ChitRequestStatusResult {
   request_id: string;
   status: ChitRequestStatus;
   reason?: string;
+  /** The hash the gateway says it is approving; checked against the requested hash. */
+  binding_hash?: string;
 }
 
 export interface ChitGatewayClientOptions {
@@ -164,6 +176,10 @@ export class ChitGatewayClient {
       deployment_type: request.deployment_type,
     };
     if (request.note !== undefined) body.note = request.note;
+    if (request.caller !== undefined) body.caller = request.caller;
+    if (request.diff_summary !== undefined) body.diff_summary = request.diff_summary;
+    if (request.affected_tabs !== undefined) body.affected_tabs = request.affected_tabs;
+    if (request.protected !== undefined) body.protected = request.protected;
     const payload = await this.call("request_action", DEFAULT_ACTIONS_PATH, {
       method: "POST",
       body: JSON.stringify(body),
@@ -172,7 +188,11 @@ export class ChitGatewayClient {
       throw new Error("node-red-flow-mcp: chit gateway request_action response missing request_id");
     }
     const status = normalizeStatus(payload.status ?? "pending");
-    return { request_id: payload.request_id, status };
+    const created: ChitRequestCreated = { request_id: payload.request_id, status };
+    if (typeof payload.binding_hash === "string" && payload.binding_hash !== "") {
+      created.binding_hash = payload.binding_hash;
+    }
+    return created;
   }
 
   async pollStatus(requestId: string): Promise<ChitRequestStatusResult> {
@@ -187,6 +207,9 @@ export class ChitGatewayClient {
       status,
     };
     if (typeof payload.reason === "string" && payload.reason !== "") result.reason = payload.reason;
+    if (typeof payload.binding_hash === "string" && payload.binding_hash !== "") {
+      result.binding_hash = payload.binding_hash;
+    }
     return result;
   }
 }
