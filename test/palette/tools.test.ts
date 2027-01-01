@@ -1,21 +1,23 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { AuditLog } from "../../src/audit.js";
 import type { NodeSetInfo } from "../../src/nodered/types.js";
 import {
   createMcpServer,
+  startHttpServer,
   STDIO_IDENTITY,
   type ServerContext,
   type TieredToolDefinition,
 } from "../../src/server.js";
 import { ToolRegistry } from "../../src/tiers.js";
 import { registerAllTools } from "../../src/tools/index.js";
-import { registerPaletteTools } from "../../src/tools/palette.js";
+import { registerPaletteTools, resetSharedPaletteCache } from "../../src/tools/palette.js";
 import { startMockNodeRed, type MockHandler, type MockNodeRed } from "../mock-nodered.js";
 
 const html = readFileSync(new URL("../fixtures/palette/nodes.html", import.meta.url), "utf8");
@@ -45,6 +47,7 @@ beforeEach(() => {
   tmp = mkdtempSync(join(tmpdir(), "palette-tools-test-"));
   savedEnv = { NODERED_URL: process.env.NODERED_URL, NODERED_TOKEN: process.env.NODERED_TOKEN };
   cleanup = [];
+  resetSharedPaletteCache();
 });
 
 afterEach(async () => {
@@ -300,5 +303,49 @@ describe("get_node_schema", () => {
     expect(result.isError).toBe(true);
     expect(result.json.code).toBe("ERR_SCHEMA_VALIDATION");
     expect(mock?.requests).toHaveLength(0);
+  });
+});
+
+describe("palette cache over HTTP", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("loads the palette once for separate and concurrent requests", async () => {
+    mock = await startMockNodeRed(nodesHandler());
+    const clientsFile = join(tmp, "clients.json");
+    writeFileSync(clientsFile, JSON.stringify([{ token: "test-token", client: "test", tier: "read" }]));
+    vi.stubEnv("NODERED_URL", mock.baseUrl);
+    vi.stubEnv("NODERED_TOKEN", "admin-token");
+    vi.stubEnv("MCP_CLIENTS_FILE", clientsFile);
+    vi.stubEnv("AUDIT_LOG_PATH", join(tmp, "http-audit.jsonl"));
+    const http = await startHttpServer(0, registerAllTools);
+    cleanup.push(async () => {
+      http.closeAllConnections();
+      await new Promise((resolve) => http.close(resolve));
+    });
+    const { port } = http.address() as AddressInfo;
+    const call = async (): Promise<string> => {
+      const response = await fetch(`http://127.0.0.1:${port}/mcp`, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer test-token",
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          method: "tools/call",
+          params: { name: "get_node_schema", arguments: { type: "inject" } },
+        }),
+      });
+      return response.text();
+    };
+
+    const bodies = [...(await Promise.all([call(), call()])), await call()];
+    for (const body of bodies) expect(body).toContain("inject");
+    const htmlFetches = mock.requests.filter(
+      (req) => req.path === "/nodes" && req.headers.accept === "text/html",
+    );
+    expect(htmlFetches).toHaveLength(1);
   });
 });

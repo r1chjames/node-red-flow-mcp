@@ -6,7 +6,7 @@ import { registerDraftTools } from "./draft.js";
 import { registerInjectTools } from "./inject.js";
 import { registerInspectTools } from "./inspect.js";
 import { registerLogsTools } from "./logs.js";
-import { createPaletteCache, registerPaletteTools } from "./palette.js";
+import { getSharedPaletteCache, registerPaletteTools } from "./palette.js";
 import { registerSnapshotTools } from "./snapshots.js";
 import { registerTraceTools } from "./trace.js";
 import { registerWatchTools } from "./watch.js";
@@ -14,7 +14,7 @@ import { registerWatchTools } from "./watch.js";
 /** Single wiring point for every tool module (#9, #11, #12, … extend this). */
 export function registerAllTools(registrar: ToolRegistrar, context: ServerContext): void {
   // Palette read tools and admin tools that invalidate the palette must share one cache.
-  const paletteCache = createPaletteCache();
+  const paletteCache = getSharedPaletteCache();
   registerInspectTools(registrar, context);
   registerPaletteTools(registrar, context, { cache: paletteCache });
   registerCommsTools(registrar, context);
