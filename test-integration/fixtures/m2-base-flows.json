@@ -10,6 +10,10 @@
     "id": "cfg_mqtt_main",
     "type": "mqtt-broker",
     "name": "Main MQTT broker",
+    "credentials": {
+      "user": "m2-user-secret",
+      "password": "m2-pass-secret"
+    },
     "broker": "127.0.0.1",
     "port": "1883",
     "clientid": "",
