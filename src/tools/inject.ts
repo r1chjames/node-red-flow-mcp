@@ -1,4 +1,3 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { CommsEvent } from "../comms/buffer.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
@@ -8,12 +7,13 @@ import type { PendingApprovalStore } from "../deploy/approvals.js";
 import { rollbackFlows } from "../deploy/rollback.js";
 import { approvalBackendFromEnv, type ApprovalBackend } from "../deploy/state.js";
 import { McpError } from "../errors.js";
+import { isPlainRecord } from "../nodes.js";
 import { SnapshotStore } from "../snapshots/store.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import type { Tier } from "../tiers.js";
 import { isProtectedTab } from "../validate/blast.js";
 import { getSharedCommsClient, type CommsClientLike } from "./comms.js";
-import { clientFromEnv, invoke } from "./inspect.js";
+import { clientFromEnv } from "./inspect.js";
+import { invoke, tool } from "./shared.js";
 
 export interface InjectToolsOptions {
   /** Node-RED client for trigger_inject and rollback (tests); defaults to NODERED_URL/NODERED_TOKEN. */
@@ -52,47 +52,6 @@ const DEFAULT_EVENT_WINDOW_MS = 250;
 const DEFAULT_EVENT_CONNECT_TIMEOUT_MS = 1_000;
 const MAX_CAPTURED_EVENTS = 50;
 
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-function tieredTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  tier: Tier,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>, context: ServerContext) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape).strict();
-  registrar.registerTool({
-    name,
-    description,
-    tier,
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>, context: ServerContext) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data, context);
-    },
-  });
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
 function eventView(event: CommsEvent): Record<string, unknown> {
   return {
     category: event.category,
@@ -114,7 +73,7 @@ export function registerInjectTools(
   const getCommsSource = (): CommsClientLike | (() => CommsClientLike) =>
     options.comms ?? (() => getSharedCommsClient());
 
-  tieredTool(
+  tool(
     registrar,
     "stage",
     "trigger_inject",
@@ -219,7 +178,7 @@ export function registerInjectTools(
       }),
   );
 
-  tieredTool(
+  tool(
     registrar,
     "deploy",
     "rollback",

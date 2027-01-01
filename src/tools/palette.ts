@@ -3,7 +3,8 @@ import { McpError } from "../errors.js";
 import type { NodeRedClient } from "../nodered/client.js";
 import { PaletteCache } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import { clientFromEnv, invoke, readTool } from "./inspect.js";
+import { clientFromEnv } from "./inspect.js";
+import { invoke, readTool } from "./shared.js";
 
 export interface PaletteToolsOptions {
   /** Override the Admin API client (tests); defaults to NODERED_URL / NODERED_TOKEN. */

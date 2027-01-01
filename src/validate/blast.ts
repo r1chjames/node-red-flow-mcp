@@ -1,4 +1,5 @@
 import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
+import { isConfigNode, isStructuralNode } from "../nodes.js";
 import { nodeReferencesId } from "../references.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type {
@@ -10,19 +11,6 @@ import type {
   ValidateOptions,
 } from "./types.js";
 import type { NodeSchemaLike } from "./types.js";
-
-/** Config node types recognised without a palette schema (Node-RED core configs). */
-export const KNOWN_CONFIG_TYPES = new Set([
-  "mqtt-broker",
-  "tls-config",
-  "server",
-  "http-proxy",
-  "http-in",
-  "websocket-listener",
-  "websocket-client",
-  "dns",
-  "ui-config",
-]);
 
 export function schemaLookup(
   schemas: SchemaSource | undefined,
@@ -40,17 +28,6 @@ export function schemaLookup(
   }
   const record = schemas as Record<string, NodeSchemaLike>;
   return (type) => record[type];
-}
-
-export function isConfigNode(node: NodeRedNode, schema: NodeSchemaLike | undefined): boolean {
-  if (node.type === "tab" || node.type === "subflow") return false;
-  if (schema?.category === "config") return true;
-  if (KNOWN_CONFIG_TYPES.has(node.type)) return true;
-  return false;
-}
-
-export function isStructuralNode(type: string): boolean {
-  return type === "tab" || type === "subflow" || type === "group" || type === "comment";
 }
 
 function protectedValues(spec: ProtectedFlowSpec | undefined): Set<string> {

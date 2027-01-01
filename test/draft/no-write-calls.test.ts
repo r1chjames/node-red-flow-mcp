@@ -29,7 +29,7 @@ const FORBIDDEN: Array<[string, RegExp]> = [
   ["nodered/client import", /from\s+["'][^"']*nodered\/client/],
 ];
 
-const ALLOWED_IMPORT = /^(?:node:|\.\/|\.\.\/(?:errors|tiers|references|nodered\/types)(?:\.js)?$)/;
+const ALLOWED_IMPORT = /^(?:node:|\.\/|\.\.\/(?:errors|tiers|references|nodes|nodered\/types)(?:\.js)?$)/;
 
 describe("src/draft performs no write calls", () => {
   it("only reads flows via getFlows and imports allowed modules", () => {

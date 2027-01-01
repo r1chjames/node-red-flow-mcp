@@ -1,6 +1,7 @@
 import type { Draft } from "../draft/types.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
+import { isConfigNode, isPlainRecord } from "../nodes.js";
 import { redactSecrets } from "../sensitive.js";
 import { deepStripCredentials } from "./diff.js";
 
@@ -14,17 +15,6 @@ export interface DraftExportResult {
 
 function isFlowDefinition(node: NodeRedNode): boolean {
   return node.type === "tab" || node.type === "subflow";
-}
-
-function isConfigNode(node: NodeRedNode): boolean {
-  if (typeof node.z === "string" && node.z !== "") return false;
-  return !["tab", "subflow", "group", "comment"].includes(node.type) && !node.type.startsWith("subflow:");
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 function referencesId(value: unknown, id: string, depth = 0): boolean {

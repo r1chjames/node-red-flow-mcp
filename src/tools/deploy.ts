@@ -1,4 +1,3 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { NodeRedDeployExecutor, type DeployExecutorClient } from "../deploy/executor.js";
@@ -18,7 +17,8 @@ import { PaletteCache, type PaletteSource, type SchemaSourceLike } from "../pale
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { SnapshotStore } from "../snapshots/store.js";
 import { getSharedCommsClient, type CommsClientLike } from "./comms.js";
-import { clientFromEnv, invoke } from "./inspect.js";
+import { clientFromEnv } from "./inspect.js";
+import { invoke, tool } from "./shared.js";
 
 export interface DeployToolsOptions {
   /** Override the draft store (tests); defaults to the shared draft store. */
@@ -54,40 +54,6 @@ let sharedStateStore: DeployStateStore | undefined;
 function getSharedStateStore(): DeployStateStore {
   sharedStateStore ??= new DeployStateStore();
   return sharedStateStore;
-}
-
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-function deployTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>, context: ServerContext) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape);
-  registrar.registerTool({
-    name,
-    description,
-    tier: "deploy",
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>, context: ServerContext) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data, context);
-    },
-  });
 }
 
 export function registerDeployTools(
@@ -154,8 +120,9 @@ export function registerDeployTools(
     ...(options.sleep !== undefined ? { sleep: options.sleep } : {}),
   });
 
-  deployTool(
+  tool(
     registrar,
+    "deploy",
     "draft_deploy",
     'Re-validate a staged draft against live flows (hard errors refuse), bind the approval request to the diff/base_rev/deployment_type hash, and create a pending deploy. Returns {deploy_id, status:"pending", chit_request_id?, preview}; nothing is deployed until await_deploy.',
     {
@@ -181,8 +148,9 @@ export function registerDeployTools(
       ),
   );
 
-  deployTool(
+  tool(
     registrar,
+    "deploy",
     "await_deploy",
     "Long-poll a pending deploy for approval and execute it once on approval. Returns pending at the timeout boundary; denied or expired approvals return ERR_APPROVAL_DENIED; terminal deploys are idempotent and never execute twice.",
     {

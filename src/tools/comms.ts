@@ -1,10 +1,17 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { CommsRingBuffer, CommsEvent } from "../comms/buffer.js";
-import { CommsAuthError, CommsClient, commsUrlFromBaseUrl, type CommsState } from "../comms/client.js";
-import { McpError, isMcpError } from "../errors.js";
+import {
+  CommsAuthError,
+  CommsClient,
+  CommsUnavailableError,
+  commsUrlFromBaseUrl,
+  type CommsState,
+} from "../comms/client.js";
+import { McpError } from "../errors.js";
 import { redactSecrets } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
+import { invoke, readTool } from "./shared.js";
 
 export interface CommsClientLike {
   readonly buffer: CommsRingBuffer;
@@ -21,16 +28,6 @@ export interface CommsToolsOptions {
   client?: CommsClientLike;
   /** Max time to wait for the WS connection before failing. */
   waitTimeoutMs?: number;
-}
-
-export class CommsUnavailableError extends Error {
-  readonly state: CommsState;
-
-  constructor(state: CommsState, message: string) {
-    super(message);
-    this.name = "CommsUnavailableError";
-    this.state = state;
-  }
 }
 
 const DEFAULT_NODERED_URL = "http://127.0.0.1:1880";
@@ -65,77 +62,21 @@ export function getSharedCommsClient(): CommsClientLike {
   return sharedClient;
 }
 
-function ok(payload: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-async function invoke(
+async function invokeComms(
   getClient: () => CommsClientLike,
   action: (client: CommsClientLike) => Promise<unknown>,
 ): Promise<CallToolResult> {
   let client: CommsClientLike | undefined;
-  try {
-    client = getClient();
-    return ok(await action(client));
-  } catch (error) {
-    if (isMcpError(error)) return errorResult(error.toJSON());
-    const statePayload = client !== undefined ? { state: client.state } : {};
-    if (error instanceof CommsAuthError) {
-      return errorResult({
-        upstream: true,
-        auth_failed: true,
-        ...statePayload,
-        message: error.message,
-      });
-    }
-    if (error instanceof CommsUnavailableError) {
-      return errorResult({
-        upstream: true,
-        method: "WS",
-        path: "/comms",
-        ...statePayload,
-        message: error.message,
-      });
-    }
-    if (error instanceof Error) {
-      return errorResult({ upstream: true, ...statePayload, message: error.message });
-    }
-    return errorResult({ upstream: true, ...statePayload, message: String(error) });
-  }
-}
-
-function readTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape);
-  registrar.registerTool({
-    name,
-    description,
-    tier: "read",
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data);
+  return invoke(
+    async () => {
+      client = getClient();
+      return action(client);
     },
-  });
+    {
+      upstream: true,
+      errorContext: () => (client !== undefined ? { state: client.state } : {}),
+    },
+  );
 }
 
 async function ensureConnected(client: CommsClientLike, timeoutMs: number): Promise<void> {
@@ -249,7 +190,7 @@ export function registerCommsTools(
         .describe("severity: 1=error, 2=warn, 3=info, or name (warning→warn, debug→info)"),
     },
     (args) => {
-      return invoke(getClient, async (client) => {
+      return invokeComms(getClient, async (client) => {
         await ensureConnected(client, waitTimeoutMs);
         const nowMs = Date.now();
         const sinceMs = args.since !== undefined ? parseSince(args.since, nowMs) : undefined;
@@ -288,7 +229,7 @@ export function registerCommsTools(
       flow: z.string().min(1).optional().describe("flow/tab id (z)"),
     },
     (args) => {
-      return invoke(getClient, async (client) => {
+      return invokeComms(getClient, async (client) => {
         await ensureConnected(client, waitTimeoutMs);
         const latest = new Map<string, Record<string, unknown>>();
         for (const event of client.buffer.snapshot("status")) {

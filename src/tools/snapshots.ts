@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { SnapshotStore } from "../snapshots/store.js";
-import { invoke, readTool } from "./inspect.js";
+import { invoke, readTool } from "./shared.js";
 
 export interface SnapshotToolsOptions {
   /** Override the store (tests); defaults to a SnapshotStore from SNAPSHOT_REPO_PATH. */

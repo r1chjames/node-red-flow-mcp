@@ -1,4 +1,3 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { anyProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import {
@@ -19,7 +18,8 @@ import { PaletteCache, schemaMapForFlows, type PaletteSource } from "../palette/
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import type { NodeSchemaLike } from "../validate/types.js";
 import { validateDraft } from "../validate/validate.js";
-import { clientFromEnv, invoke } from "./inspect.js";
+import { clientFromEnv } from "./inspect.js";
+import { invoke, tool } from "./shared.js";
 
 export interface DraftToolsOptions {
   client?: FlowSource & Partial<PaletteSource>;
@@ -115,10 +115,6 @@ const patchOpSchema = z.discriminatedUnion("op", [
   z.object({ op: z.literal("set_disabled"), id: idSchema, disabled: z.boolean() }).strict(),
 ]);
 
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
 /** Turns layout coordinate changes into replayable update_node ops for rebase. */
 function geometryOps(before: NodeRedNode[], after: NodeRedNode[]): PatchOp[] {
   const beforeById = new Map(before.map((node) => [node.id, node] as const));
@@ -134,36 +130,6 @@ function geometryOps(before: NodeRedNode[], after: NodeRedNode[]): PatchOp[] {
     if (Object.keys(fields).length > 0) ops.push({ op: "update_node", id: node.id, fields });
   }
   return ops;
-}
-
-function stageTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>, context: ServerContext) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape);
-  registrar.registerTool({
-    name,
-    description,
-    tier: "stage",
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>, context: ServerContext) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data, context);
-    },
-  });
 }
 
 export function registerDraftTools(
@@ -189,8 +155,9 @@ export function registerDraftTools(
     return schemas;
   };
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_begin",
     "Begin a staged draft: snapshot live Node-RED flows and rev into a TTL'd draft; optionally scope edits to flow_ids (tabs/subflows). Nothing is deployed.",
     {
@@ -214,8 +181,9 @@ export function registerDraftTools(
       ),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_patch",
     "Apply an ordered, atomic batch of semantic ops to a staged draft: add/update/remove tabs and subflows, add/update/remove nodes, wire/unwire, create_group, add_comment, set_disabled. $ref aliases resolve to deterministic 16-hex node ids; any failing op rolls the draft back unchanged and names its 0-based op index.",
     {
@@ -237,8 +205,9 @@ export function registerDraftTools(
       ),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_diff",
     "Diff the staged draft against live Node-RED flows: summary lines per flow, detailed node/field changes with unified diffs for function/template bodies, or a Mermaid flowchart (added/modified/removed classes). Returns ERR_STALE_REV when live rev differs from draft base_rev.",
     {
@@ -328,8 +297,9 @@ export function registerDraftTools(
       }),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_export",
     "Return paste-ready Node-RED import JSON for one tab/subflow (flow_id must be inside the draft's flow_ids scope) or the draft's scope: tab node, contained nodes/groups/comments, referenced subflow definitions and referenced config nodes once globally. No credentials or draft metadata.",
     {
@@ -346,8 +316,9 @@ export function registerDraftTools(
       ),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_rebase",
     "Re-fetch live flows after ERR_STALE_REV and replay the draft's ordered patch ops against the new base atomically. No-op when rev matches; named conflicts (op_index, op, target_id, message) leave the draft untouched.",
     { draft_id: z.string().min(1).describe("draft id returned by draft_begin") },
@@ -369,8 +340,9 @@ export function registerDraftTools(
       }),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_layout",
     "Layered DAG auto-layout for a staged draft on the 20px grid; preserves existing coordinates unless relayout_all or touched_node_ids. Mutates and persists the draft, recording replayable coordinate ops for rebase.",
     {
@@ -415,8 +387,9 @@ export function registerDraftTools(
       }),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_validate",
     "Read-only validation of a staged draft: hard errors, warnings and blast radius using palette-derived schemas and live base flows when available.",
     {
@@ -467,8 +440,9 @@ export function registerDraftTools(
       }),
   );
 
-  stageTool(
+  tool(
     registrar,
+    "stage",
     "draft_discard",
     "Discard a staged draft (idempotent). Missing or already-discarded drafts succeed with existed=false.",
     { draft_id: z.string().min(1).describe("draft id returned by draft_begin") },

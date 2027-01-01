@@ -1,12 +1,13 @@
 import { Worker } from "node:worker_threads";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
-import { McpError, isMcpError } from "../errors.js";
-import { NodeRedClient, UpstreamError } from "../nodered/client.js";
+import { McpError } from "../errors.js";
+import { NodeRedClient } from "../nodered/client.js";
+import { isConfigNode } from "../nodes.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { redactSecrets } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
+import { invoke, readTool } from "./shared.js";
 
 export interface InspectToolsOptions {
   /** Override the Admin API client (tests); defaults to NODERED_URL / NODERED_TOKEN. */
@@ -27,63 +28,6 @@ export function clientFromEnv(): NodeRedClient {
   return new NodeRedClient({ baseUrl, token });
 }
 
-function ok(payload: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-export async function invoke(action: () => Promise<unknown>): Promise<CallToolResult> {
-  try {
-    return ok(await action());
-  } catch (error) {
-    if (isMcpError(error)) return errorResult(error.toJSON());
-    if (error instanceof UpstreamError) {
-      return errorResult({
-        message: error.message,
-        upstream: true,
-        status: error.status,
-        method: error.method,
-        path: error.path,
-      });
-    }
-    if (error instanceof Error) return errorResult({ message: error.message });
-    return errorResult({ message: String(error) });
-  }
-}
-
-export function readTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape);
-  registrar.registerTool({
-    name,
-    description,
-    tier: "read",
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data);
-    },
-  });
-}
-
 function isTab(node: NodeRedNode): boolean {
   return node.type === "tab";
 }
@@ -98,11 +42,6 @@ function isDisabled(node: NodeRedNode): boolean {
 
 function flowOf(node: NodeRedNode): string | undefined {
   return typeof node.z === "string" && node.z !== "" ? node.z : undefined;
-}
-
-function isConfigNode(node: NodeRedNode): boolean {
-  if (flowOf(node) !== undefined) return false;
-  return !["tab", "subflow", "group", "comment"].includes(node.type) && !node.type.startsWith("subflow:");
 }
 
 function stripCredentials(node: NodeRedNode): Record<string, unknown> {
@@ -546,7 +485,9 @@ export function registerInspectTools(
           });
         }
         const credentialsSet = await getClient().getCredentialFlags(node.type, node.id);
-        const configNodes = new Map(flows.filter(isConfigNode).map((candidate) => [candidate.id, candidate]));
+        const configNodes = new Map(
+          flows.filter((node) => isConfigNode(node)).map((candidate) => [candidate.id, candidate]),
+        );
         const edges = collectEdges(flows);
         const incoming = edges
           .filter((edge) => edge.to === node.id)
@@ -643,7 +584,7 @@ export function registerInspectTools(
     (args) =>
       invoke(async () => {
         const { flows } = await getClient().getFlows();
-        const configs = flows.filter(isConfigNode);
+        const configs = flows.filter((node) => isConfigNode(node));
         const configIds = new Set(configs.map((node) => node.id));
         const entries = (
           await Promise.all(

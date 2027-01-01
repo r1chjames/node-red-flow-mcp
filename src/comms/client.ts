@@ -18,6 +18,16 @@ export class CommsAuthError extends Error {
   }
 }
 
+export class CommsUnavailableError extends Error {
+  readonly state: CommsState;
+
+  constructor(state: CommsState, message: string) {
+    super(message);
+    this.name = "CommsUnavailableError";
+    this.state = state;
+  }
+}
+
 export interface CommsSocket {
   addEventListener(type: string, listener: (event: unknown) => void): void;
   removeEventListener(type: string, listener: (event: unknown) => void): void;

@@ -21,6 +21,7 @@ describe("src/validate purity", () => {
           spec === "../draft/types.js" ||
           spec === "../references.js" ||
           spec === "../config/protected.js" ||
+          spec === "../nodes.js" ||
           spec === "../nodered/types.js" ||
           spec === "../sensitive.js" ||
           spec.startsWith("./");
