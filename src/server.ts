@@ -5,7 +5,6 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { ListToolsRequestSchema, type CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z, type ZodRawShape } from "zod";
-import { zodToJsonSchema } from "zod-to-json-schema";
 import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { warnUnresolvedProtectedFlows } from "./config/protected.js";
@@ -240,9 +239,9 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema
-          ? (zodToJsonSchema(z.object(tool.inputSchema), {
-              strictUnions: true,
-              pipeStrategy: "input",
+          ? (z.toJSONSchema(z.object(tool.inputSchema).strict(), {
+              target: "draft-07",
+              io: "input",
             }) as { type: "object" } & Record<string, unknown>)
           : { type: "object" as const },
       })),
