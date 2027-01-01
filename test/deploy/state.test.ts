@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -15,6 +15,7 @@ import {
   draftDeploy,
   NoneApprovalBackend,
   type DeployDeps,
+  type DeploymentType,
   type Executor,
   type ExecutorContext,
   type ExecutorResult,
@@ -819,6 +820,39 @@ describe("chit backend", () => {
     expect(awaited.chit_request_id).toBe("req-9");
     expect(recoveredExecutor.calls).toHaveLength(1);
     expect(recoveredStore.get(deploy.deploy_id)?.status).toBe("executed");
+  });
+});
+
+describe("legacy deployment types", () => {
+  it("keeps a persisted deploy record whose deployment_type is the removed reload", async () => {
+    const deploy = await draftDeploy(
+      { draft_id: beginDraft(), ownerClient: OWNER, note: "legacy" },
+      makeDeps(),
+    );
+    const path = stateFile(deploy.deploy_id);
+    const record = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    record.deployment_type = "reload";
+    writeFileSync(path, JSON.stringify(record));
+
+    const reloadedStore = new DeployStateStore({ dir: join(tmp, "deploys") });
+    expect(reloadedStore.get(deploy.deploy_id)?.deployment_type as string).toBe("reload");
+    expect(readdirSync(join(tmp, "deploys"))).toContain(`${deploy.deploy_id}.json`);
+  });
+
+  it("rejects reload from a direct draftDeploy caller with ERR_SCHEMA_VALIDATION", async () => {
+    await expectMcpRejection(
+      draftDeploy(
+        {
+          draft_id: beginDraft(),
+          ownerClient: OWNER,
+          deployment_type: "reload" as unknown as DeploymentType,
+          note: "reload",
+        },
+        makeDeps(),
+      ),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(readdirSync(join(tmp, "deploys")).filter((name) => name.endsWith(".json"))).toHaveLength(0);
   });
 });
 

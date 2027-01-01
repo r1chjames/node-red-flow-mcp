@@ -220,6 +220,11 @@ describe("NodeRedClient.postFlows", () => {
 
     const empty = await captureError(client.postFlows({ flows: [], rev: "" }));
     expect(empty.code).toBe("ERR_SCHEMA_VALIDATION");
+
+    const reload = await captureError(
+      client.postFlows({ flows: [], rev: "r1", deploymentType: "reload" } as unknown as PostFlowsInput),
+    );
+    expect(reload.code).toBe("ERR_SCHEMA_VALIDATION");
     expect(mock.requests).toHaveLength(0);
   });
 

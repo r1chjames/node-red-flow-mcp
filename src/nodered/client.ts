@@ -2,6 +2,7 @@ import { McpError, type ErrorCode } from "../errors.js";
 import type {
   ContextScope,
   ContextValue,
+  DeploymentType,
   DiagnosticsReport,
   FlowsResponse,
   ModuleInstallResult,
@@ -16,6 +17,8 @@ import type {
   ProbeEventsResponse,
   RuntimeStateResponse,
 } from "./types.js";
+
+const DEPLOYMENT_TYPES: readonly DeploymentType[] = ["nodes", "flows", "full"];
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const DEFAULT_INSTALL_TIMEOUT_MS = 300_000;
@@ -258,6 +261,12 @@ export class NodeRedClient {
     }
 
     const deploymentType = input.deploymentType ?? "nodes";
+    if (!(DEPLOYMENT_TYPES as readonly string[]).includes(deploymentType)) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", `Unsupported deployment type "${String(deploymentType)}"`, {
+        method: "POST",
+        path: "/flows",
+      });
+    }
     const data = await this.request<Record<string, unknown>>("POST", "/flows", {
       body: { flows: input.flows, rev: input.rev },
       headers: { "Node-RED-Deployment-Type": deploymentType },
