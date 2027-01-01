@@ -101,10 +101,25 @@ export function evaluateAutoRollback(
     ...request,
     snapshotId: request.snapshotId,
     note: `protected: auto-rollback deploy ${request.deployId} after post-deploy errors; restoring ${request.snapshotId}`,
-  }).then((result) => ({
-    mode: "auto",
-    tripped: true,
-    result,
-    offer: { tool: "rollback", args: { snapshot_id: request.snapshotId } },
-  }));
+  }).then((result) => {
+    if ("status" in result) {
+      throw new McpError(
+        "ERR_APPROVAL_DENIED",
+        `auto-rollback to ${result.restored_snapshot_id} approval still pending; no restore executed`,
+        {
+          request_id: result.request_id,
+          restored_snapshot_id: result.restored_snapshot_id,
+          ...(result.approval.chit_request_id !== undefined
+            ? { chit_request_id: result.approval.chit_request_id }
+            : {}),
+        },
+      );
+    }
+    return {
+      mode: "auto",
+      tripped: true,
+      result,
+      offer: { tool: "rollback", args: { snapshot_id: request.snapshotId } },
+    };
+  });
 }

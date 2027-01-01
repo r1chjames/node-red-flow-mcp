@@ -7,7 +7,13 @@ import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import type { CommsState } from "../../src/comms/client.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../../src/config/protected.js";
 import type { DeployExecutorClient } from "../../src/deploy/executor.js";
-import { rollbackFlows, type RollbackOptions } from "../../src/deploy/rollback.js";
+import {
+  rollbackFlows as rollbackFlowsOutcome,
+  type RollbackOptions,
+  type RollbackOutcome,
+  type RollbackResult,
+} from "../../src/deploy/rollback.js";
+import { PendingApprovalStore } from "../../src/deploy/approvals.js";
 import {
   NoneApprovalBackend,
   type ApprovalBackend,
@@ -99,6 +105,10 @@ class FakeApprovalBackend implements ApprovalBackend {
     this.polls = [...polls];
   }
 
+  queue(...statuses: ApprovalState[]): void {
+    this.polls.push(...statuses);
+  }
+
   async requestApproval(request: ApprovalRequest): Promise<ApprovalTicket> {
     this.requests.push(request);
     return {
@@ -152,6 +162,17 @@ function makeMockClient(state: MockState, store: SnapshotStore): DeployExecutorC
   };
 }
 
+function approvedRollback(outcome: RollbackOutcome): RollbackResult {
+  if (!("snapshot_id" in outcome)) {
+    throw new Error(`expected an approved rollback, got pending request ${outcome.request_id}`);
+  }
+  return outcome;
+}
+
+async function rollbackFlows(options: RollbackOptions): Promise<RollbackResult> {
+  return approvedRollback(await rollbackFlowsOutcome(options));
+}
+
 async function rejectsWithCode(promise: Promise<unknown>, code: string): Promise<McpError> {
   try {
     await promise;
@@ -165,12 +186,14 @@ async function rejectsWithCode(promise: Promise<unknown>, code: string): Promise
 }
 
 let repoPath: string;
+let pendingDir: string;
 let store: SnapshotStore;
 let now: number;
 let sequence: number;
 
 beforeEach(() => {
   repoPath = initSnapshotRepo();
+  pendingDir = mkdtempSync(join(tmpdir(), "rollback-approvals-"));
   now = 1_700_000_000_000;
   sequence = 0;
   store = new SnapshotStore({ repoPath, now: () => (now += 1000) });
@@ -178,6 +201,7 @@ beforeEach(() => {
 
 afterEach(() => {
   rmSync(repoPath, { recursive: true, force: true });
+  rmSync(pendingDir, { recursive: true, force: true });
 });
 
 function commitDeploySnapshot(flows: NodeRedNode[] = targetFlows(), revAfter?: string): string {
@@ -201,6 +225,7 @@ function baseOptions(state: MockState, overrides: Partial<RollbackOptions> = {})
   return {
     client: makeMockClient(state, store),
     snapshotStore: store,
+    pendingStore: new PendingApprovalStore({ dir: pendingDir }),
     backend: new NoneApprovalBackend(),
     caller: CALLER,
     healthWatchMs: 0,
@@ -314,23 +339,69 @@ describe("rollbackFlows", () => {
     expect(store.listSnapshots()).toHaveLength(1);
   });
 
-  it("refuses with ERR_APPROVAL_DENIED and does not POST while a chit approval stays pending", async () => {
+  it("returns pending at the timeout and resumes the same request once approved later", async () => {
     const targetId = commitDeploySnapshot();
     const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
     const backend = new FakeApprovalBackend("pending");
+    const options = baseOptions(state, { backend, approvalTimeoutMs: 300, pollIntervalMs: 100 });
 
-    const error = await rejectsWithCode(
-      rollbackFlows(baseOptions(state, { backend, approvalTimeoutMs: 300, pollIntervalMs: 100 })),
-      "ERR_APPROVAL_DENIED",
-    );
-    expect(error.message).toMatch(/pending/);
-    expect(error.details).toMatchObject({
-      restored_snapshot_id: targetId,
+    const first = await rollbackFlowsOutcome(options);
+    expect("status" in first && first.status).toBe("pending");
+    if (!("status" in first)) throw new Error("expected pending rollback");
+    expect(first.restored_snapshot_id).toBe(targetId);
+    expect(first.request_id).toBeTruthy();
+    expect(first.approval).toMatchObject({
+      backend: "chit",
       status: "pending",
       chit_request_id: "chit-1",
     });
     expect(state.postCalls).toBe(0);
     expect(store.listSnapshots()).toHaveLength(1);
+    expect(backend.requests).toHaveLength(1);
+
+    // A pending Chit request cannot be settled under the none backend.
+    const downgraded = await rejectsWithCode(
+      rollbackFlowsOutcome({ ...options, backend: new NoneApprovalBackend(), requestId: first.request_id }),
+      "ERR_APPROVAL_DENIED",
+    );
+    expect(downgraded.details).toMatchObject({
+      request_id: first.request_id,
+      created_backend: "chit",
+      current_backend: "none",
+    });
+    expect(state.postCalls).toBe(0);
+
+    // Minutes later the approver accepts; resuming polls the same request, not a new one.
+    backend.queue("approved");
+    const resumed = await rollbackFlowsOutcome({ ...options, requestId: first.request_id });
+    expect(approvedRollback(resumed).restored_snapshot_id).toBe(targetId);
+    expect(backend.requests).toHaveLength(1);
+    expect(state.postCalls).toBe(1);
+  });
+
+  it("sends the caller, diff summary, affected tabs and protected flag with the approval request", async () => {
+    commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const backend = new FakeApprovalBackend("pending");
+
+    await rollbackFlowsOutcome(
+      baseOptions(state, {
+        backend,
+        protectedFlows: () => new Set(["tab1"]),
+        note: "protected: restore heating after bad deploy",
+        approvalTimeoutMs: 200,
+        pollIntervalMs: 100,
+      }),
+    );
+    expect(backend.requests).toHaveLength(1);
+    expect(backend.requests[0]).toMatchObject({
+      caller: CALLER,
+      affected_tabs: ["Test Tab"],
+      protected: true,
+      note: "protected: restore heating after bad deploy",
+    });
+    expect(backend.requests[0]?.diff_summary).toContain("1 modified");
+    expect(backend.requests[0]?.diff_summary).toContain("Test Tab");
   });
 
   it("executes after a chit approval transitions from pending to approved", async () => {

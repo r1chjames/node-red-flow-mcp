@@ -5,6 +5,7 @@ import {
   canonicalJson,
   ChitGatewayClient,
   type ChitRequestStatus,
+  type FetchLike,
 } from "../../src/chit/client.js";
 
 interface RecordedRequest {
@@ -152,6 +153,46 @@ describe("ChitGatewayClient over HTTP", () => {
       path: "/actions/req-1",
       authorization: "Bearer secret-token",
     });
+  });
+
+  it("sends approval context and parses the echoed binding hash", async () => {
+    const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
+    const fetch: FetchLike = async (input, init) => {
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      calls.push({ url: input, body });
+      if ((init?.method ?? "GET") === "POST") {
+        return new Response(
+          JSON.stringify({ request_id: "req-ctx", status: "pending", binding_hash: "hash-a" }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({ request_id: "req-ctx", status: "approved", binding_hash: "hash-a" }),
+        { status: 200 },
+      );
+    };
+    const client = new ChitGatewayClient({ baseUrl: "http://chit.test", token: "t", fetch });
+    const created = await client.requestAction({
+      deploy_id: "dep-ctx",
+      binding_hash: "hash-a",
+      base_rev: "rev-1",
+      deployment_type: "flows",
+      note: "rollback",
+      caller: "deployer",
+      diff_summary: "1 modified (Test Tab)",
+      affected_tabs: ["Test Tab"],
+      protected: true,
+    });
+    expect(created).toEqual({ request_id: "req-ctx", status: "pending", binding_hash: "hash-a" });
+    expect(calls[0]?.body).toMatchObject({
+      action: "deploy_approval",
+      caller: "deployer",
+      diff_summary: "1 modified (Test Tab)",
+      affected_tabs: ["Test Tab"],
+      protected: true,
+    });
+    const status = await client.pollStatus("req-ctx");
+    expect(status).toEqual({ request_id: "req-ctx", status: "approved", binding_hash: "hash-a" });
   });
 
   it("rejects a non-positive timeoutMs", () => {

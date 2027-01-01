@@ -12,6 +12,7 @@ import { CommsRingBuffer } from "../../src/comms/buffer.js";
 import type { CommsState } from "../../src/comms/client.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../../src/config/protected.js";
 import type { DeployExecutorClient } from "../../src/deploy/executor.js";
+import { PendingApprovalStore } from "../../src/deploy/approvals.js";
 import type { ApprovalBackend, ApprovalTicket } from "../../src/deploy/state.js";
 import { NodeRedClient } from "../../src/nodered/client.js";
 import type {
@@ -116,6 +117,21 @@ class PendingBackend implements ApprovalBackend {
   }
 }
 
+class SwitchableBackend implements ApprovalBackend {
+  readonly kind = "chit" as const;
+  requests = 0;
+  status: "pending" | "approved" = "pending";
+
+  async requestApproval(): Promise<ApprovalTicket> {
+    this.requests += 1;
+    return { status: "pending", chit_request_id: "chit-11" };
+  }
+
+  async pollApproval(): Promise<ApprovalTicket> {
+    return { status: this.status, chit_request_id: "chit-11" };
+  }
+}
+
 function tabFlows(): NodeRedNode[] {
   return [
     { id: "tab_safe", type: "tab", label: "Safe" },
@@ -209,6 +225,7 @@ async function connect(
 function baseOptions(state: FakeState, overrides: Partial<InjectToolsOptions> = {}): InjectToolsOptions {
   return {
     client: fakeClient(state),
+    pendingStore: new PendingApprovalStore({ dir: join(tmp, "approvals") }),
     comms: () => {
       const comms = new FakeComms();
       return comms;
@@ -252,6 +269,7 @@ describe("inject tool registration", () => {
     expect(Object.keys(rollbackSchema.properties).sort()).toEqual([
       "acknowledge_changes",
       "note",
+      "request_id",
       "snapshot_id",
     ]);
     expect(rollbackSchema.required).toBeUndefined();
@@ -527,10 +545,55 @@ describe("rollback tool", () => {
       }),
     );
     const pending = await callTool(pendingConn.client, "rollback", {});
-    expect(pending.isError).toBe(true);
-    expect(pending.json.code).toBe("ERR_APPROVAL_DENIED");
+    expect(pending.isError).toBe(false);
+    expect(pending.json).toMatchObject({
+      status: "pending",
+      approval: { backend: "chit", status: "pending", chit_request_id: "chit-10" },
+    });
+    expect(typeof pending.json.request_id).toBe("string");
     expect(state.postCalls).toBe(0);
     expect(store.listSnapshots()).toHaveLength(1);
+  });
+
+  it("resumes a pending rollback approval with request_id and executes once approved", async () => {
+    const store = new SnapshotStore({ repoPath: snapshotRepo, now: () => now });
+    const target = store.commitSnapshot({
+      flows: tabFlows(),
+      metadata: {
+        caller: "deployer",
+        tier: "deploy",
+        note: "deploy",
+        diff_summary: "0 added, 0 modified, 0 removed",
+        deployment_type: "nodes",
+        rev_before: "rev-0",
+      },
+    });
+    const state: FakeState = { flows: tabFlows(), rev: "rev-1", injectCalls: [], postCalls: 0 };
+    const backend = new SwitchableBackend();
+    const options = baseOptions(state, {
+      snapshotStore: store,
+      backend,
+      approvalTimeoutMs: 200,
+      pollIntervalMs: 100,
+      eventWindowMs: 0,
+    });
+    const first = await connect(DEPLOY_IDENTITY, options);
+    const pending = await callTool(first.client, "rollback", {});
+    expect(pending.json.status).toBe("pending");
+    expect(backend.requests).toBe(1);
+    expect(state.postCalls).toBe(0);
+
+    backend.status = "approved";
+    const resumed = await callTool(first.client, "rollback", {
+      request_id: pending.json.request_id,
+    });
+    expect(resumed.isError).toBe(false);
+    expect(resumed.json).toMatchObject({
+      restored_snapshot_id: target.id,
+      approval: { backend: "chit", status: "approved", chit_request_id: "chit-11" },
+    });
+    expect(backend.requests).toBe(1);
+    expect(state.postCalls).toBe(1);
   });
 
   it("executes with the v1 none backend and returns the safety + restored snapshot ids", async () => {

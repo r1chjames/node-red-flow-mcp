@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AuditLog } from "../../src/audit.js";
 import type { ClientIdentity } from "../../src/auth.js";
 import { approvalBindingHash } from "../../src/chit/client.js";
+import { PendingApprovalStore } from "../../src/deploy/approvals.js";
 import {
   NoneApprovalBackend,
   type ApprovalBackend,
@@ -147,6 +148,21 @@ class DeniedBackend implements ApprovalBackend {
   }
 }
 
+class SwitchableBackend implements ApprovalBackend {
+  readonly kind = "chit" as const;
+  readonly requests: ApprovalRequest[] = [];
+  status: "pending" | "approved" = "pending";
+
+  async requestApproval(request: ApprovalRequest): Promise<ApprovalTicket> {
+    this.requests.push(request);
+    return { status: "pending", chit_request_id: "chit-77" };
+  }
+
+  async pollApproval(): Promise<ApprovalTicket> {
+    return { status: this.status, chit_request_id: "chit-77" };
+  }
+}
+
 class ScriptedChitBackend implements ApprovalBackend {
   readonly kind = "chit" as const;
   readonly requests: ApprovalRequest[] = [];
@@ -256,6 +272,7 @@ async function connect(
       registerAdminTools(registrar, context, {
         client: nodeRed,
         cache,
+        pendingStore: new PendingApprovalStore({ dir: join(tmp, "approvals") }),
         approvalTimeoutMs: 100,
         pollIntervalMs: 10,
         sleep: async (ms: number) => {
@@ -302,12 +319,14 @@ describe("admin tool registration", () => {
     for (const definition of definitions) expect(definition.tier).toBe("admin");
     expect(
       Object.keys(definitions.find((d) => d.name === "install_module")?.inputSchema ?? {}).sort(),
-    ).toEqual(["module", "version"]);
+    ).toEqual(["module", "request_id", "version"]);
     expect(Object.keys(definitions.find((d) => d.name === "remove_module")?.inputSchema ?? {})).toEqual([
       "module",
+      "request_id",
     ]);
     expect(Object.keys(definitions.find((d) => d.name === "set_runtime_state")?.inputSchema ?? {})).toEqual([
       "state",
+      "request_id",
     ]);
   });
 
@@ -445,6 +464,111 @@ describe("admin approvals", () => {
     });
     expect(state.installCalls).toEqual([{ module: FIXTURE_MODULE }]);
     expect(backend.requests).toHaveLength(1);
+  });
+
+  it("returns pending at the timeout, then resumes the same request with request_id once approved", async () => {
+    const state = freshState();
+    const backend = new SwitchableBackend();
+    let clock = 1_700_000_000_000;
+    const { client } = await connect({
+      state,
+      admin: {
+        backend,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          await Promise.resolve();
+        },
+      },
+    });
+
+    const first = await callTool(client, "install_module", { module: FIXTURE_MODULE });
+    expect(first.isError).toBe(false);
+    expect(first.json).toMatchObject({
+      tool: "install_module",
+      status: "pending",
+      approval: { backend: "chit", status: "pending", chit_request_id: "chit-77" },
+    });
+    expect(typeof first.json.request_id).toBe("string");
+    expect(state.installCalls).toEqual([]);
+    expect(backend.requests).toHaveLength(1);
+
+    backend.status = "approved";
+    const resumed = await callTool(client, "install_module", {
+      module: FIXTURE_MODULE,
+      request_id: first.json.request_id,
+    });
+    expect(resumed.isError).toBe(false);
+    expect(resumed.json.approval).toEqual({
+      backend: "chit",
+      status: "approved",
+      chit_request_id: "chit-77",
+    });
+    expect(backend.requests).toHaveLength(1);
+    expect(state.installCalls).toEqual([{ module: FIXTURE_MODULE }]);
+  });
+
+  it("sends caller, diff summary, affected tabs and protected flag with the admin approval request", async () => {
+    const state = freshState();
+    const backend = new SwitchableBackend();
+    let clock = 1_700_000_000_000;
+    const { client } = await connect({
+      state,
+      admin: {
+        backend,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          await Promise.resolve();
+        },
+      },
+    });
+    const result = await callTool(client, "set_runtime_state", { state: "stop" });
+    expect(result.json.status).toBe("pending");
+    expect(backend.requests[0]).toMatchObject({
+      deployment_type: "admin",
+      caller: "admin",
+      affected_tabs: [],
+      protected: false,
+      diff_summary: 'set_runtime_state {"state":"stop"}',
+      note: "set runtime state stop",
+    });
+  });
+
+  it("refuses to resume a request that belongs to another tool or was created for other arguments", async () => {
+    const state = freshState();
+    const backend = new SwitchableBackend();
+    let clock = 1_700_000_000_000;
+    const { client } = await connect({
+      state,
+      admin: {
+        backend,
+        now: () => clock,
+        sleep: async (ms) => {
+          clock += ms;
+          await Promise.resolve();
+        },
+      },
+    });
+
+    const first = await callTool(client, "install_module", { module: FIXTURE_MODULE });
+    expect(first.json.status).toBe("pending");
+
+    const wrongTool = await callTool(client, "remove_module", {
+      module: ACME_MODULE,
+      request_id: first.json.request_id,
+    });
+    expect(wrongTool.isError).toBe(true);
+    expect(wrongTool.json.code).toBe("ERR_SCHEMA_VALIDATION");
+
+    const wrongArgs = await callTool(client, "install_module", {
+      module: ACME_MODULE,
+      request_id: first.json.request_id,
+    });
+    expect(wrongArgs.isError).toBe(true);
+    expect(wrongArgs.json.code).toBe("ERR_SCHEMA_VALIDATION");
+    expect(state.installCalls).toEqual([]);
+    expect(state.removeCalls).toEqual([]);
   });
 
   it("executes with DEPLOY_APPROVAL=none on the approval poll without an injected backend", async () => {
