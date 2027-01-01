@@ -8,6 +8,7 @@ import { z, type ZodRawShape } from "zod";
 import { AuditLog, hashArgs } from "./audit.js";
 import { ClientStore, type ClientIdentity } from "./auth.js";
 import { warnUnresolvedProtectedFlows } from "./config/protected.js";
+import { connectionFromEnv } from "./nodered/connection.js";
 import { registerAuthoringPrompts } from "./prompts/authoring.js";
 import { registerHygienePrompts } from "./prompts/hygiene.js";
 import { registerReadPrompts } from "./prompts/read.js";
@@ -378,6 +379,7 @@ export async function startHttpServer(
   port = Number(process.env.PORT ?? 3000),
   registerTools?: RegisterTools,
 ): Promise<Server> {
+  connectionFromEnv();
   const clients = loadClientsFromEnv();
   const audit = AuditLog.fromEnv();
   startProtectedFlowsCheck();
@@ -431,6 +433,7 @@ export function watchStdinShutdown(
 }
 
 export async function startStdio(registerTools?: RegisterTools): Promise<void> {
+  connectionFromEnv();
   const server = createMcpServer({ identity: stdioIdentityFromEnv(), registerTools });
   startProtectedFlowsCheck();
   const transport = new StdioServerTransport();

@@ -1,4 +1,5 @@
 import { McpError, type ErrorCode } from "../errors.js";
+import type { TokenSource } from "./login.js";
 import type {
   ContextScope,
   ContextValue,
@@ -26,7 +27,7 @@ export const DEFAULT_INSTALL_TIMEOUT_MS = 300_000;
 export interface NodeRedClientOptions {
   baseUrl: string;
   /** Unset for a Node-RED without `adminAuth`. */
-  token?: string;
+  token?: string | TokenSource;
   /** Per-request timeout in ms; defaults to DEFAULT_REQUEST_TIMEOUT_MS. */
   timeoutMs?: number;
   /** Timeout for module installs (slow on network storage); defaults to DEFAULT_INSTALL_TIMEOUT_MS. */
@@ -130,7 +131,7 @@ function upstreamError(
   if (status === 401 || status === 403) {
     message = hasToken
       ? `Node-RED ${method} ${path} returned ${status}: Node-RED rejected the sidecar's admin token (not the client tier)`
-      : `Node-RED ${method} ${path} returned ${status}: this Node-RED needs a login; the operator must set NODERED_TOKEN on the sidecar`;
+      : `Node-RED ${method} ${path} returned ${status}: this Node-RED needs a login; the operator must set NODERED_USERNAME and NODERED_PASSWORD, or NODERED_TOKEN`;
   } else if (status === 404 || status === 410) {
     message = `Node-RED ${method} ${path} returned ${status}: not found (wrong route or id)`;
   } else if (status === 408 || status === 429) {
@@ -155,13 +156,13 @@ function toInjectProps(payload: Record<string, unknown>): Array<{ p: string; v: 
 
 export class NodeRedClient {
   readonly baseUrl: string;
-  private readonly token?: string;
+  private readonly token?: string | TokenSource;
   private readonly timeoutMs: number;
   private readonly installTimeoutMs: number;
 
   constructor(options: NodeRedClientOptions) {
     const baseUrl = options.baseUrl.trim();
-    const token = options.token?.trim() || undefined;
+    const token = typeof options.token === "string" ? options.token.trim() || undefined : options.token;
     if (!baseUrl) throw new Error("NodeRedClient requires a non-empty baseUrl");
 
     const timeoutMs = options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
@@ -188,10 +189,23 @@ export class NodeRedClient {
   }
 
   private async request<T>(method: string, path: string, opts: RequestOptions = {}): Promise<T> {
+    if (typeof this.token !== "object") return this.send<T>(method, path, opts, this.token);
+    const token = await this.token.get();
+    try {
+      return await this.send<T>(method, path, opts, token);
+    } catch (error) {
+      // Node-RED checks the token before it acts, so a write answered with 401 is safe to repeat.
+      if (!(error instanceof UpstreamError) || error.status !== 401) throw error;
+      this.token.invalidate(token);
+      return this.send<T>(method, path, opts, await this.token.get());
+    }
+  }
+
+  private async send<T>(method: string, path: string, opts: RequestOptions, token?: string): Promise<T> {
     const timeoutMs = opts.timeoutMs ?? this.timeoutMs;
     const signal = AbortSignal.timeout(timeoutMs);
     const headers = new Headers(opts.headers);
-    if (this.token) headers.set("Authorization", `Bearer ${this.token}`);
+    if (token) headers.set("Authorization", `Bearer ${token}`);
     headers.set("Node-RED-API-Version", "v2");
     headers.set("Accept", opts.accept === "html" ? "text/html" : "application/json");
     let body: string | undefined;
@@ -220,7 +234,7 @@ export class NodeRedClient {
     }
 
     if (!response.ok) {
-      throw upstreamError(response.status, method, path, text, this.token !== undefined);
+      throw upstreamError(response.status, method, path, text, token !== undefined);
     }
     if (opts.accept === "html") {
       return text as T;

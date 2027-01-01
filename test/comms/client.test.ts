@@ -210,6 +210,56 @@ describe("CommsClient against mock server", () => {
 });
 
 describe("CommsClient with fake socket", () => {
+  it("fetches a fresh token once when Node-RED rejects a renewable one", async () => {
+    const clock = new FakeClock();
+    const factory = new FakeFactory();
+    let issued = 1;
+    const invalidated: string[] = [];
+    const client = new CommsClient({
+      url: "ws://x/comms",
+      token: {
+        get: () => Promise.resolve(`token-${issued}`),
+        invalidate: (token) => {
+          invalidated.push(token);
+          issued += 1;
+        },
+      },
+      wsFactory: factory.create,
+      clock,
+      logger: noopLogger,
+    });
+    client.start();
+    const reject = async (index: number): Promise<void> => {
+      factory.sockets[index]?.emitOpen();
+      await flush();
+      expect(factory.sockets[index]?.sent).toEqual([JSON.stringify({ auth: `token-${index + 1}` })]);
+      factory.sockets[index]?.emitMessage(JSON.stringify({ auth: "fail" }));
+      await flush();
+    };
+    await reject(0);
+    expect(client.state).toBe("reconnecting");
+    clock.advance(1_000);
+    await reject(1);
+    expect(client.state).toBe("auth_failed");
+    expect(invalidated).toEqual(["token-1"]);
+  });
+
+  it("keeps reconnecting when the login itself fails", async () => {
+    const factory = new FakeFactory();
+    const client = new CommsClient({
+      url: "ws://x/comms",
+      token: { get: () => Promise.reject(new Error("login refused")), invalidate: () => {} },
+      wsFactory: factory.create,
+      clock: new FakeClock(),
+      logger: noopLogger,
+    });
+    client.start();
+    factory.sockets[0]?.emitOpen();
+    await flush();
+    expect(client.state).toBe("reconnecting");
+    expect(client.lastError?.message).toBe("login refused");
+  });
+
   it("sends no auth frame when no token is configured", () => {
     const factory = new FakeFactory();
     const client = new CommsClient({
