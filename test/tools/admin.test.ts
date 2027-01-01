@@ -627,6 +627,8 @@ describe("install_module", () => {
       "1.0.0; rm -rf",
       "1.0.0 - ^2.0.0",
       "1.0.0-foo..bar",
+      "^*",
+      ">=x",
     ];
     for (const version of badVersions) {
       const result = await callTool(client, "install_module", { module: FIXTURE_MODULE, version });

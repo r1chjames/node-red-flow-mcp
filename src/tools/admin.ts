@@ -46,9 +46,15 @@ const moduleNameSchema = z
 
 // npm version or range: numeric parts with optional x/X/*, prerelease/build tags. No URLs, paths or dist-tags.
 const VERSION_CORE =
-  /^(?:v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?|\*|[xX](?:\.[xX])*)$/;
-const VERSION_COMPARATOR = /^(?:\^|~|>=|<=|>|<|=)/;
-const isVersionToken = (token: string): boolean => VERSION_CORE.test(token.replace(VERSION_COMPARATOR, ""));
+  /^v?\d+(?:\.(?:\d+|[xX*]))?(?:\.(?:\d+|[xX*]))?(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+const WILDCARD_VERSION = /^(?:\*|[xX](?:\.[xX])*)$/;
+const VERSION_COMPARATOR = /^(?:[\^~]|[<>]=?|=)/;
+const isVersionToken = (token: string): boolean => {
+  const stripped = token.replace(VERSION_COMPARATOR, "");
+  return stripped === token
+    ? VERSION_CORE.test(token) || WILDCARD_VERSION.test(token)
+    : VERSION_CORE.test(stripped);
+};
 const versionSchema = z
   .string()
   .min(1)
