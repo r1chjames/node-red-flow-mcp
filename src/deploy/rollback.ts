@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { approvalBindingHash } from "../chit/client.js";
-import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
+import { protectedFlowHint, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { CONFIG_FLOW_ID, computeDraftDiff, flowKeyOf, stripCredentialValues } from "../diff/diff.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
@@ -303,7 +303,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackO
       if (options.backend.kind !== "chit") {
         throw new McpError(
           "ERR_PROTECTED_FLOW",
-          `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none): edit the flow in the Node-RED editor, or enable Chit (DEPLOY_APPROVAL=chit)`,
+          `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]: ${protectedFlowHint(options.protectedFlows?.() ?? protectedFlowsFromEnv())}`,
           {
             restored_snapshot_id: target.metadata.id,
             protected_tabs: protectedTabs,
@@ -495,7 +495,7 @@ async function settleRollback(
       "ERR_PROTECTED_FLOW",
       options.backend.kind === "chit"
         ? `rollback to ${target.metadata.id} now touches protected flow(s) [${tabsLabel}] that were not protected when approval was requested; submit a new rollback with a note flagging "protected" so Chit approval can be requested`
-        : `rollback to ${target.metadata.id} now touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none)`,
+        : `rollback to ${target.metadata.id} now touches protected flow(s) [${tabsLabel}]: ${protectedFlowHint(options.protectedFlows?.() ?? protectedFlowsFromEnv())}`,
       {
         restored_snapshot_id: target.metadata.id,
         protected_tabs: newlyProtected,

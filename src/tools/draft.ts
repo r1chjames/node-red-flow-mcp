@@ -19,7 +19,7 @@ import { PaletteCache, schemaMapForFlows, type PaletteSource } from "../palette/
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import type { NodeSchemaLike, ValidationWarning } from "../validate/types.js";
 import { validateDraft } from "../validate/validate.js";
-import { clientFromEnv } from "./inspect.js";
+import { clientFromEnv } from "../nodered/connection.js";
 import { invoke, tool } from "./shared.js";
 
 export interface DraftToolsOptions {

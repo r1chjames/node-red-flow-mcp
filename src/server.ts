@@ -11,7 +11,7 @@ import { warnUnresolvedProtectedFlows } from "./config/protected.js";
 import { registerAuthoringPrompts } from "./prompts/authoring.js";
 import { registerHygienePrompts } from "./prompts/hygiene.js";
 import { registerReadPrompts } from "./prompts/read.js";
-import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
+import { ERR_TIER_FORBIDDEN, isTier, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
 import { stopSharedDraftStore } from "./draft/store.js";
 import { stopSharedCommsClient } from "./tools/comms.js";
 import { errorResult } from "./tools/shared.js";
@@ -28,6 +28,15 @@ export const SERVER_NAME = pkg.name;
 export const SERVER_VERSION = pkg.version;
 
 export const STDIO_IDENTITY: ClientIdentity = { client: "stdio", tier: "read" };
+
+/** stdio has no token, so a write tier must be granted with MCP_STDIO_TIER. */
+export function stdioIdentityFromEnv(env: NodeJS.ProcessEnv = process.env): ClientIdentity {
+  const tier = env.MCP_STDIO_TIER?.trim() || STDIO_IDENTITY.tier;
+  if (!isTier(tier)) {
+    throw new Error("node-red-flow-mcp: MCP_STDIO_TIER must be one of read, stage, deploy, admin");
+  }
+  return { ...STDIO_IDENTITY, tier };
+}
 
 const WRITE_TIERS = new Set<Tier>(["deploy", "admin"]);
 
@@ -247,12 +256,24 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
   return server;
 }
 
+/** Clients come from MCP_CLIENTS_FILE, or from MCP_TOKEN when there is just one. */
 export function loadClientsFromEnv(env: NodeJS.ProcessEnv = process.env): ClientStore {
-  const file = env.MCP_CLIENTS_FILE;
-  if (!file) {
-    throw new Error("node-red-flow-mcp: MCP_CLIENTS_FILE is required to start the HTTP transport");
+  const file = env.MCP_CLIENTS_FILE?.trim();
+  const token = env.MCP_TOKEN?.trim();
+  if (file && token) {
+    throw new Error("node-red-flow-mcp: set MCP_CLIENTS_FILE or MCP_TOKEN, not both");
   }
-  return ClientStore.loadFile(file);
+  if (file) return ClientStore.loadFile(file);
+  if (!token) {
+    throw new Error(
+      "node-red-flow-mcp: the HTTP transport needs client tokens; set MCP_TOKEN for one client or MCP_CLIENTS_FILE for several",
+    );
+  }
+  const tier = env.MCP_TOKEN_TIER?.trim() || "read";
+  if (!isTier(tier)) {
+    throw new Error("node-red-flow-mcp: MCP_TOKEN_TIER must be one of read, stage, deploy, admin");
+  }
+  return new ClientStore([{ token, client: "default", tier }]);
 }
 
 type RegisterTools = (registrar: ToolRegistrar, context: ServerContext) => void;
@@ -410,7 +431,7 @@ export function watchStdinShutdown(
 }
 
 export async function startStdio(registerTools?: RegisterTools): Promise<void> {
-  const server = createMcpServer({ registerTools });
+  const server = createMcpServer({ identity: stdioIdentityFromEnv(), registerTools });
   startProtectedFlowsCheck();
   const transport = new StdioServerTransport();
   // Release the shared /comms socket on transport close or stdin EOF (SDK transport

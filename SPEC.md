@@ -325,7 +325,7 @@ Warnings surface in preview and in the deploy request:
 | `ERR_CREDENTIAL_RISK`    | Patch would recreate a config node or clear `credentials`                | Update the existing node ID in place via `update_node`; omit untouched credential fields. |
 | `ERR_JS_SYNTAX`          | `acorn` parse error in a `function` node                                 | Fix the reported line/column in `func` / `initialize` / `finalize` and re-validate.       |
 | `ERR_JSONATA_SYNTAX`     | `jsonata` parse error in `change` / `switch`                             | Fix expression syntax at the reported position and re-validate.                           |
-| `ERR_PROTECTED_FLOW`     | Change touches a protected tab                                           | Flag explicitly in `note`; approval is mandatory.                                         |
+| `ERR_PROTECTED_FLOW`     | Change touches a protected tab                                           | Stop and tell the human the flow is protected.                                            |
 | `ERR_TIER_FORBIDDEN`     | Client token lacks the required tier                                     | Stop and report the required tier to the human.                                           |
 | `ERR_APPROVAL_DENIED`    | Human/approver denied or request expired                                 | Do not retry identically; address feedback or ask the human.                              |
 | `ERR_POST_DEPLOY_ERRORS` | Post-deploy `/comms` watch detected elevated errors on touched nodes     | Surface error payloads and offer `rollback(snapshot_id)` immediately.                     |

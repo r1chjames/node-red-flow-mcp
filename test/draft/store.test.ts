@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -587,10 +587,12 @@ describe("storage hardening", () => {
 
 describe("env helpers", () => {
   it("resolves the default draft directory outside cwd and respects NODERED_DRAFT_DIR", () => {
-    const fallback = join(tmpdir(), "node-red-flow-mcp", "drafts");
+    const fallback = join(homedir(), ".node-red-flow-mcp", "drafts");
     expect(draftDirFromEnv({})).toBe(fallback);
     expect(draftDirFromEnv({}).startsWith(process.cwd())).toBe(false);
 
+    expect(draftDirFromEnv({ DATA_DIR: "/data" })).toBe(join("/data", "drafts"));
+    expect(draftDirFromEnv({ DATA_DIR: "/data", NODERED_DRAFT_DIR: "/drafts" })).toBe("/drafts");
     expect(draftDirFromEnv({ NODERED_DRAFT_DIR: "/var/custom/drafts" })).toBe("/var/custom/drafts");
     expect(draftDirFromEnv({ NODERED_DRAFT_DIR: "  " })).toBe(fallback);
   });

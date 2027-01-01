@@ -30,7 +30,8 @@ export const ERROR_RECOVERY: Record<ErrorCode, string> = {
     "Update the existing node ID in place via `update_node`; omit untouched credential fields.",
   ERR_JS_SYNTAX: "Fix the reported line/column in `func` / `initialize` / `finalize` and re-validate.",
   ERR_JSONATA_SYNTAX: "Fix expression syntax at the reported position and re-validate.",
-  ERR_PROTECTED_FLOW: "Flag explicitly in `note`; approval is mandatory.",
+  ERR_PROTECTED_FLOW:
+    "Stop and tell the human the flow is protected. Only the operator can change that setting.",
   ERR_TIER_FORBIDDEN: "Stop and report the required tier to the human.",
   ERR_APPROVAL_DENIED: "Do not retry identically; address feedback or ask the human.",
   ERR_POST_DEPLOY_ERRORS: "Surface error payloads and offer `rollback(snapshot_id)` immediately.",

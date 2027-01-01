@@ -3,7 +3,7 @@ import { McpError } from "../errors.js";
 import type { NodeRedClient } from "../nodered/client.js";
 import { PaletteCache } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import { clientFromEnv } from "./inspect.js";
+import { clientFromEnv } from "../nodered/connection.js";
 import { invoke, readTool } from "./shared.js";
 
 export interface PaletteToolsOptions {

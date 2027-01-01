@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
@@ -161,11 +161,14 @@ describe("list_snapshots tool", () => {
     }
   });
 
-  it("reports a clear error when SNAPSHOT_REPO_PATH is unset", async () => {
-    delete process.env.SNAPSHOT_REPO_PATH;
+  it("reports a clear error when SNAPSHOT_REPO_PATH holds something else", async () => {
+    const other = join(tmp, "photos");
+    mkdirSync(other);
+    writeFileSync(join(other, "cat.jpg"), "");
+    process.env.SNAPSHOT_REPO_PATH = other;
     const { client } = await connect();
     const result = await callTool(client, "list_snapshots");
     expect(result.isError).toBe(true);
-    expect(String(result.json.message)).toContain("SNAPSHOT_REPO_PATH");
+    expect(String(result.json.message)).toContain("not a usable git repository");
   });
 });

@@ -4,6 +4,8 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
+  realpathSync,
   rmSync,
   unlinkSync,
   utimesSync,
@@ -313,25 +315,48 @@ describe("SnapshotStore configuration", () => {
     else process.env.SNAPSHOT_REPO_PATH = saved;
   });
 
-  it("throws a structured McpError when SNAPSHOT_REPO_PATH is unset", () => {
-    delete process.env.SNAPSHOT_REPO_PATH;
-    expect(snapshotRepoPathFromEnv()).toBeUndefined();
-    let caught: unknown;
-    try {
-      new SnapshotStore();
-    } catch (err) {
-      caught = err;
-    }
-    expect(caught).toBeInstanceOf(McpError);
-    expect((caught as McpError).code).toBe("ERR_SCHEMA_VALIDATION");
-    expect((caught as McpError).message).toContain("SNAPSHOT_REPO_PATH");
+  it("defaults to a directory under DATA_DIR", () => {
+    expect(snapshotRepoPathFromEnv({ DATA_DIR: "/data" })).toBe(join("/data", "snapshots"));
+    expect(snapshotRepoPathFromEnv({ DATA_DIR: "/data", SNAPSHOT_REPO_PATH: "/repo" })).toBe("/repo");
   });
 
-  it("rejects a repo path that is not a git repository", () => {
-    const plainDir = join(tmp, "not-a-repo");
-    mkdirSync(plainDir);
-    expect(() => new SnapshotStore({ repoPath: plainDir })).toThrow(McpError);
-    expect(() => new SnapshotStore({ repoPath: join(tmp, "missing") })).toThrow(McpError);
+  it("creates the repository when the path is missing, empty or a fresh volume", () => {
+    const empty = join(tmp, "empty");
+    mkdirSync(empty);
+    const volume = join(tmp, "volume");
+    mkdirSync(join(volume, "lost+found"), { recursive: true });
+    for (const repoPath of [join(tmp, "a", "missing"), empty, volume]) {
+      const store = new SnapshotStore({ repoPath });
+      expect(store.listSnapshots()).toEqual([]);
+      const { id } = store.commitSnapshot({
+        flows: [{ id: "t", type: "tab" }],
+        metadata: {
+          caller: "c",
+          tier: "deploy",
+          note: "n",
+          diff_summary: "d",
+          deployment_type: "nodes",
+          rev_before: "r",
+        },
+      });
+      expect(new SnapshotStore({ repoPath }).listSnapshots().map((entry) => entry.id)).toEqual([id]);
+    }
+  });
+
+  it("creates its own repository when the empty path sits inside another one", () => {
+    const repoPath = join(workRepo, "nested");
+    mkdirSync(repoPath);
+    new SnapshotStore({ repoPath });
+    expect(git(repoPath, ["rev-parse", "--show-toplevel"]).trim()).toBe(realpathSync(repoPath));
+  });
+
+  it("refuses a directory that already holds other files and leaves it alone", () => {
+    for (const repoPath of [join(tmp, "photos"), join(workRepo, "photos")]) {
+      mkdirSync(repoPath);
+      writeFileSync(join(repoPath, "cat.jpg"), "");
+      expect(() => new SnapshotStore({ repoPath })).toThrow(McpError);
+      expect(readdirSync(repoPath)).toEqual(["cat.jpg"]);
+    }
   });
 
   it("reads the repo path from SNAPSHOT_REPO_PATH", () => {

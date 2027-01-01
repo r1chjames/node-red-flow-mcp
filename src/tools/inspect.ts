@@ -2,7 +2,8 @@ import { Worker } from "node:worker_threads";
 import { z } from "zod";
 import { isProtectedFlowNode, protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { McpError } from "../errors.js";
-import { NodeRedClient } from "../nodered/client.js";
+import type { NodeRedClient } from "../nodered/client.js";
+import { clientFromEnv } from "../nodered/connection.js";
 import { isConfigNode } from "../nodes.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { redactSecrets } from "../sensitive.js";
@@ -14,18 +15,6 @@ export interface InspectToolsOptions {
   client?: NodeRedClient;
   /** Protected tab ids; defaults to the #31 env/file allowlist. */
   protectedTabs?: () => Set<string>;
-}
-const DEFAULT_NODERED_URL = "http://127.0.0.1:1880";
-
-export function clientFromEnv(): NodeRedClient {
-  const baseUrl = process.env.NODERED_URL?.trim() || DEFAULT_NODERED_URL;
-  const token = process.env.NODERED_TOKEN?.trim();
-  if (!token) {
-    throw new Error(
-      "node-red-flow-mcp: NODERED_TOKEN is not configured; cannot reach the Node-RED Admin API",
-    );
-  }
-  return new NodeRedClient({ baseUrl, token });
 }
 
 function isTab(node: NodeRedNode): boolean {

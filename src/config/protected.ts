@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { NodeRedClient } from "../nodered/client.js";
+import { clientFromEnv } from "../nodered/connection.js";
 
 export const PROTECTED_FLOWS_ENV = "NODE_RED_PROTECTED_FLOWS";
 export const PROTECTED_FLOWS_FILE_ENV = "NODE_RED_PROTECTED_FLOWS_FILE";
@@ -7,8 +7,6 @@ export const PROTECTED_FLOWS_FILE_ENV = "NODE_RED_PROTECTED_FLOWS_FILE";
 export const PROTECTED_FLOWS_OPT_OUT = "none";
 /** Internal sentinel: no allowlist configured, so every flow is protected. */
 export const ALL_FLOWS_PROTECTED = "*";
-
-const DEFAULT_NODERED_URL = "http://127.0.0.1:1880";
 
 function entriesFromValue(value: unknown, source: string): string[] {
   const list: string[] = [];
@@ -91,6 +89,13 @@ export function protectedFlows(env: NodeJS.ProcessEnv = process.env): Set<string
   return entries.length === 0 ? new Set([ALL_FLOWS_PROTECTED]) : new Set(entries);
 }
 
+/** What the operator can do about a protected-flow refusal when no approval backend is enabled. */
+export function protectedFlowHint(allowlist: Set<string>): string {
+  return allowlist.has(ALL_FLOWS_PROTECTED)
+    ? `every flow is protected because ${PROTECTED_FLOWS_ENV} is not set. Ask the operator to set it to the flows that must never change, or to "${PROTECTED_FLOWS_OPT_OUT}"`
+    : `protected flows cannot be changed here. Edit the flow in the Node-RED editor, or ask the operator to change ${PROTECTED_FLOWS_ENV}`;
+}
+
 function nodeLabel(node: { label?: unknown; name?: unknown }): string {
   return typeof node.label === "string" ? node.label : typeof node.name === "string" ? node.name : "";
 }
@@ -152,8 +157,7 @@ export async function checkProtectedFlows(
 }
 
 /**
- * Best-effort startup check wired into server startup. Always logs the protected-flow
- * status; warns when NODERED_TOKEN is missing instead of failing startup.
+ * Best-effort startup check wired into server startup. Always logs the protected-flow status.
  */
 export async function warnUnresolvedProtectedFlows(
   options: {
@@ -173,7 +177,7 @@ export async function warnUnresolvedProtectedFlows(
   }
   if (allowlist.has(ALL_FLOWS_PROTECTED)) {
     const message =
-      "node-red-flow-mcp: no protected-flow allowlist configured (NODE_RED_PROTECTED_FLOWS / NODE_RED_PROTECTED_FLOWS_FILE); failing closed: draft_deploy, rollback and trigger_inject refuse with ERR_PROTECTED_FLOW for every touched tab; set NODE_RED_PROTECTED_FLOWS=none only if this deployment truly has no protected tabs";
+      "node-red-flow-mcp: no protected-flow allowlist configured (NODE_RED_PROTECTED_FLOWS / NODE_RED_PROTECTED_FLOWS_FILE); every flow is protected: draft_deploy, rollback and trigger_inject refuse with ERR_PROTECTED_FLOW; set NODE_RED_PROTECTED_FLOWS to the flows that must never change, or to none if there are none";
     warn(message);
     return [message];
   }
@@ -182,18 +186,7 @@ export async function warnUnresolvedProtectedFlows(
   })`;
   warn(status);
   const messages = [status];
-  let client = options.client;
-  if (!client) {
-    const token = env.NODERED_TOKEN?.trim();
-    if (!token) {
-      const skipped =
-        "node-red-flow-mcp: protected-flow startup check skipped: NODERED_TOKEN is not configured";
-      warn(skipped);
-      messages.push(skipped);
-      return messages;
-    }
-    client = new NodeRedClient({ baseUrl: env.NODERED_URL?.trim() || DEFAULT_NODERED_URL, token });
-  }
+  const client = options.client ?? clientFromEnv(env);
   messages.push(...(await checkProtectedFlows(client, { env, warn })));
   return messages;
 }

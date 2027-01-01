@@ -12,7 +12,7 @@ import { SnapshotStore } from "../snapshots/store.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { isProtectedTab } from "../validate/blast.js";
 import { getSharedCommsClient, type CommsClientLike } from "./comms.js";
-import { clientFromEnv } from "./inspect.js";
+import { clientFromEnv } from "../nodered/connection.js";
 import { invoke, tool } from "./shared.js";
 
 export interface InjectToolsOptions {

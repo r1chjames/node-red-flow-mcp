@@ -8,12 +8,14 @@ import {
   openSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   unlinkSync,
   writeFileSync,
   writeSync,
 } from "node:fs";
 import { join } from "node:path";
+import { dataDirFromEnv } from "../config/paths.js";
 import { McpError } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import type { Tier } from "../tiers.js";
@@ -77,9 +79,8 @@ function compactTimestamp(iso: string): string {
   return iso.replace(/[-:.]/g, "");
 }
 
-export function snapshotRepoPathFromEnv(env: NodeJS.ProcessEnv = process.env): string | undefined {
-  const configured = env.SNAPSHOT_REPO_PATH?.trim();
-  return configured || undefined;
+export function snapshotRepoPathFromEnv(env: NodeJS.ProcessEnv = process.env): string {
+  return env.SNAPSHOT_REPO_PATH?.trim() || join(dataDirFromEnv(env), "snapshots");
 }
 
 export class SnapshotStore {
@@ -89,38 +90,46 @@ export class SnapshotStore {
   private readonly now: () => number;
 
   constructor(options: SnapshotStoreOptions = {}) {
-    const repoPath = options.repoPath ?? snapshotRepoPathFromEnv();
-    if (!repoPath) {
-      throw invalidConfig(
-        "snapshot store not configured: SNAPSHOT_REPO_PATH is unset (point it at a local git repository)",
-      );
-    }
-    this.repoPath = repoPath;
+    this.repoPath = options.repoPath ?? snapshotRepoPathFromEnv();
     this.staleLockMs = options.staleLockMs ?? DEFAULT_STALE_LOCK_MS;
     this.lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
     this.now = options.now ?? Date.now;
     this.validateRepo();
   }
 
+  /** Creates the repository on first use; anything else already at the path is left alone. */
   private validateRepo(): void {
-    let stats;
+    const { repoPath } = this;
     try {
-      stats = lstatSync(this.repoPath);
-    } catch {
-      throw invalidConfig(`snapshot repo "${this.repoPath}" does not exist`, { repoPath: this.repoPath });
+      mkdirSync(repoPath, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      throw invalidConfig(`cannot create snapshot repo "${repoPath}": ${(err as Error).message}`, {
+        repoPath,
+      });
     }
+    const stats = lstatSync(repoPath);
     if (stats.isSymbolicLink() || !stats.isDirectory()) {
-      throw invalidConfig(`snapshot repo "${this.repoPath}" is not a regular directory`, {
-        repoPath: this.repoPath,
-      });
+      throw invalidConfig(`snapshot repo "${repoPath}" is not a regular directory`, { repoPath });
     }
+    // A fresh ext4 volume holds only lost+found.
+    const empty = readdirSync(repoPath).every((name) => name === "lost+found");
     try {
-      git(this.repoPath, ["rev-parse", "--git-dir"]);
-    } catch {
-      throw invalidConfig(`snapshot repo "${this.repoPath}" is not a git repository`, {
-        repoPath: this.repoPath,
-      });
+      if (empty) git(repoPath, ["init", "-q"]);
+      // --show-toplevel rather than --git-dir: a directory inside some other repository must
+      // not have snapshots committed to that repository.
+      const top = String(git(repoPath, ["rev-parse", "--show-toplevel"])).trim();
+      if (realpathSync(top) === realpathSync(repoPath)) return;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") {
+        throw invalidConfig("git is not installed; it is needed to store flow snapshots", { repoPath });
+      }
+      const detail = String((err as { stderr?: unknown }).stderr ?? "").trim();
+      throw invalidConfig(
+        `snapshot repo "${repoPath}" is not a usable git repository${detail ? `: ${detail.slice(0, 300)}` : ""}`,
+        { repoPath },
+      );
     }
+    throw invalidConfig(`snapshot repo "${repoPath}" is not the root of a git repository`, { repoPath });
   }
 
   private metadataPath(id: string): string {

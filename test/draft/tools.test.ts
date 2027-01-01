@@ -215,26 +215,6 @@ describe("draft_begin and draft_discard via tools", () => {
     expect(missingId.json.code).toBe("ERR_SCHEMA_VALIDATION");
   });
 
-  it("reports missing NODERED_TOKEN while keeping tools listed", async () => {
-    const savedToken = process.env.NODERED_TOKEN;
-    try {
-      delete process.env.NODERED_TOKEN;
-      const { client } = await connect(AUTHOR_A, { store });
-
-      const listed = await client.listTools();
-      expect(listed.tools.map((tool) => tool.name)).toEqual(
-        expect.arrayContaining(["draft_begin", "draft_discard"]),
-      );
-
-      const result = await callTool(client, "draft_begin");
-      expect(result.isError).toBe(true);
-      expect(result.text).toContain("NODERED_TOKEN");
-    } finally {
-      if (savedToken === undefined) delete process.env.NODERED_TOKEN;
-      else process.env.NODERED_TOKEN = savedToken;
-    }
-  });
-
   it("treats expired drafts as missing and allows a new begin", async () => {
     const { client } = await connect(AUTHOR_A);
 

@@ -6,7 +6,7 @@ import type { FlowsResponse } from "../nodered/types.js";
 import { shutdown, type ShutdownGate } from "../shutdown.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { getSharedCommsClient, type CommsClientLike } from "./comms.js";
-import { clientFromEnv } from "./inspect.js";
+import { clientFromEnv } from "../nodered/connection.js";
 import { invoke, readTool } from "./shared.js";
 
 /** The Node-RED operations needed by the watch tool. */

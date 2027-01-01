@@ -9,6 +9,7 @@ import {
   PROTECTED_FLOWS_ENV,
   PROTECTED_FLOWS_FILE_ENV,
   PROTECTED_FLOWS_OPT_OUT,
+  protectedFlowHint,
   protectedFlows,
   warnUnresolvedProtectedFlows,
   type ProtectedFlowClient,
@@ -152,7 +153,7 @@ describe("protected flows allowlist", () => {
       client: { getFlows },
     });
     expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("failing closed");
+    expect(warnings[0]).toContain("every flow is protected");
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledWith(warnings[0]);
     expect(getFlows).not.toHaveBeenCalled();
@@ -173,18 +174,9 @@ describe("protected flows allowlist", () => {
     expect(getFlows).not.toHaveBeenCalled();
   });
 
-  it("warnUnresolvedProtectedFlows warns and skips when NODERED_TOKEN is missing", async () => {
-    const warn = vi.fn();
-    const warnings = await warnUnresolvedProtectedFlows({
-      env: { [PROTECTED_FLOWS_ENV]: "tab_hot" },
-      warn,
-    });
-    expect(warnings).toHaveLength(2);
-    expect(warnings[0]).toContain("protected-flow allowlist configured (1 entry)");
-    expect(warnings[1]).toContain("NODERED_TOKEN");
-    expect(warn).toHaveBeenCalledTimes(2);
-    expect(warn).toHaveBeenNthCalledWith(1, warnings[0]);
-    expect(warn).toHaveBeenNthCalledWith(2, warnings[1]);
+  it("protectedFlowHint names the setting, and says why when nothing is configured", () => {
+    expect(protectedFlowHint(protectedFlows({}))).toMatch(/NODE_RED_PROTECTED_FLOWS is not set.*"none"/);
+    expect(protectedFlowHint(new Set(["tab_hot"]))).toMatch(/Node-RED editor.*NODE_RED_PROTECTED_FLOWS/);
   });
 
   it("warnUnresolvedProtectedFlows checks an injected client once and returns warnings", async () => {
