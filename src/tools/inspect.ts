@@ -105,27 +105,6 @@ function isConfigNode(node: NodeRedNode): boolean {
   return !["tab", "subflow", "group", "comment"].includes(node.type) && !node.type.startsWith("subflow:");
 }
 
-function isUnsetCredential(value: unknown): boolean {
-  if (value === null || value === undefined) return true;
-  if (typeof value === "string") return value.trim() === "";
-  if (Array.isArray(value)) return value.length === 0;
-  if (typeof value === "object") return Object.keys(value as object).length === 0;
-  return false;
-}
-
-/** Reports which credential keys are present, never their values. */
-function credentialFlags(node: NodeRedNode): Record<string, boolean> {
-  const credentials = node.credentials;
-  if (credentials === null || typeof credentials !== "object" || Array.isArray(credentials)) {
-    return {};
-  }
-  const flags: Record<string, boolean> = {};
-  for (const [key, value] of Object.entries(credentials as Record<string, unknown>)) {
-    flags[key] = !isUnsetCredential(value);
-  }
-  return flags;
-}
-
 function stripCredentials(node: NodeRedNode): Record<string, unknown> {
   const copy: Record<string, unknown> = deepStripCredentials(node) as Record<string, unknown>;
   return copy;
@@ -566,6 +545,7 @@ export function registerInspectTools(
             nodeId: args.id,
           });
         }
+        const credentialsSet = await getClient().getCredentialFlags(node.type, node.id);
         const configNodes = new Map(flows.filter(isConfigNode).map((candidate) => [candidate.id, candidate]));
         const edges = collectEdges(flows);
         const incoming = edges
@@ -587,7 +567,7 @@ export function registerInspectTools(
           type: node.type,
           ...(flowId ? { flow: { id: flowId, label: flow?.label ?? flow?.name ?? flowId } } : {}),
           ...(isDisabled(node) ? { disabled: true } : {}),
-          credentials_set: credentialFlags(node),
+          credentials_set: credentialsSet,
           config: redactSecrets(stripCredentials(node)),
           in_wires: incoming,
           out_wires: portTargets(node).map((targets, port) => ({ port, to: targets })),
@@ -665,25 +645,28 @@ export function registerInspectTools(
         const { flows } = await getClient().getFlows();
         const configs = flows.filter(isConfigNode);
         const configIds = new Set(configs.map((node) => node.id));
-        const entries = configs
-          .filter((node) => args.type === undefined || node.type === args.type)
-          .map((node) => {
-            const refCount = flows.filter(
-              (candidate) =>
-                candidate.id !== node.id &&
-                !isTab(candidate) &&
-                !isSubflowDefinition(candidate) &&
-                referencedConfigIds(candidate, configIds).some((ref) => ref.id === node.id),
-            ).length;
-            return {
-              id: node.id,
-              type: node.type,
-              ...(typeof node.name === "string" ? { name: node.name } : {}),
-              ref_count: refCount,
-              credentials_set: credentialFlags(node),
-            };
-          })
-          .sort((a, b) => a.id.localeCompare(b.id));
+        const entries = (
+          await Promise.all(
+            configs
+              .filter((node) => args.type === undefined || node.type === args.type)
+              .map(async (node) => {
+                const refCount = flows.filter(
+                  (candidate) =>
+                    candidate.id !== node.id &&
+                    !isTab(candidate) &&
+                    !isSubflowDefinition(candidate) &&
+                    referencedConfigIds(candidate, configIds).some((ref) => ref.id === node.id),
+                ).length;
+                return {
+                  id: node.id,
+                  type: node.type,
+                  ...(typeof node.name === "string" ? { name: node.name } : {}),
+                  ref_count: refCount,
+                  credentials_set: await getClient().getCredentialFlags(node.type, node.id),
+                };
+              }),
+          )
+        ).sort((a, b) => a.id.localeCompare(b.id));
         return { count: entries.length, config_nodes: entries };
       }),
   );

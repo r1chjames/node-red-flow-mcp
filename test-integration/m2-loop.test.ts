@@ -21,6 +21,7 @@ const integration = TOKEN ? describe : describe.skip;
 const REFS = ["$solar_in", "$debounce", "$hw_temp", "$eval", "$relay_out"] as const;
 const TAB_ID = "tab_hot_water";
 const BROKER_ID = "cfg_mqtt_main";
+const BROKER_SECRETS = ["m2-user-secret", "m2-pass-secret"] as const;
 
 const BASE_FLOWS = JSON.parse(
   readFileSync(new URL("./fixtures/m2-base-flows.json", import.meta.url), "utf8"),
@@ -419,6 +420,13 @@ integration("M2 authoring loop against real Node-RED", () => {
           ]),
         );
 
+        const brokerNode = asRecord(await call("get_node", { id: BROKER_ID }), "get_node broker");
+        expect(asRecord(brokerNode.credentials_set, "broker.credentials_set")).toEqual({
+          user: true,
+          password: true,
+        });
+        for (const secret of BROKER_SECRETS) expect(JSON.stringify(brokerNode)).not.toContain(secret);
+
         const search = asRecord(await call("search", { query: "immersion", flow: TAB_ID }), "search");
         const matchIds = asRecords(search.matches, "search.matches").map((match) => match.id);
         expect(matchIds).toEqual(expect.arrayContaining([ids["$eval"], ids["$relay_out"]]));
@@ -432,6 +440,11 @@ integration("M2 authoring loop against real Node-RED", () => {
         );
         expect(broker, "fixture broker config node").toBeDefined();
         expect(Number(broker?.ref_count)).toBeGreaterThanOrEqual(3);
+        expect(asRecord(broker?.credentials_set, "broker list credentials_set")).toEqual({
+          user: true,
+          password: true,
+        });
+        for (const secret of BROKER_SECRETS) expect(JSON.stringify(configs)).not.toContain(secret);
         expect(writes).toEqual([
           { method: "POST", url: flowsUrl },
           { method: "POST", url: flowsUrl },

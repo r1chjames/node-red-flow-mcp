@@ -25,6 +25,26 @@ const fixture = JSON.parse(
   readFileSync(new URL("../fixtures/flows/sample-flows.json", import.meta.url), "utf8"),
 ) as { rev: string; flows: NodeRedNode[] };
 
+const PASSWORD_CREDENTIAL_KEYS: Record<string, string[]> = {
+  "mqtt-broker": ["password"],
+  "tls-config": ["key", "pfx", "passphrase"],
+  server: ["token"],
+};
+function credentialEndpoint(nodes: NodeRedNode[], type: string, id: string): Record<string, unknown> {
+  const node = nodes.find((candidate) => candidate.id === id && candidate.type === type);
+  const credentials = node?.credentials;
+  if (credentials === null || typeof credentials !== "object" || Array.isArray(credentials)) return {};
+  const response: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(credentials as Record<string, unknown>)) {
+    if ((PASSWORD_CREDENTIAL_KEYS[type] ?? []).includes(key)) {
+      response[`has_${key}`] = value !== null && value !== undefined && value !== "";
+    } else {
+      response[key] = value ?? "";
+    }
+  }
+  return response;
+}
+
 const INSPECT_TOOL_NAMES = [
   "get_context",
   "get_diagnostics",
@@ -81,9 +101,14 @@ const settingsPayload = {
 
 const diagnosticsPayload = { version: "5.0.10", nodejs: "22.19.0", memory: { rss: 123 } };
 
-function standardHandler(state: { rev: string; flows: NodeRedNode[] } = fixture): MockHandler {
+function standardHandler(state = fixture): MockHandler {
+  const liveFlows = state.flows.map((node) => {
+    const liveNode = { ...node };
+    delete liveNode.credentials;
+    return liveNode;
+  });
   return (req) => {
-    if (req.method === "GET" && req.path === "/flows") return { body: state };
+    if (req.method === "GET" && req.path === "/flows") return { body: { rev: state.rev, flows: liveFlows } };
     if (req.method === "GET" && req.path === "/settings") return { body: settingsPayload };
     if (req.method === "GET" && req.path === "/diagnostics") return { body: diagnosticsPayload };
     if (req.method === "GET" && req.path === "/flows/state") return { body: { state: "start" } };
@@ -91,6 +116,14 @@ function standardHandler(state: { rev: string; flows: NodeRedNode[] } = fixture)
     if (req.path === "/context/flow/tab_heating") return { body: { tank: 55 } };
     if (req.path === "/context/flow/tab_heating/tank") return { body: 55 };
     if (req.path === "/context/node/n_eval/seen") return { body: true };
+    if (req.method === "GET") {
+      const match = req.path.match(/^\/credentials\/([^/]+)\/([^/]+)$/);
+      if (match) {
+        const type = decodeURIComponent(match[1]);
+        const id = decodeURIComponent(match[2]);
+        return { body: credentialEndpoint(state.flows, type, id) };
+      }
+    }
     return { status: 404, body: { message: "no mock route" } };
   };
 }

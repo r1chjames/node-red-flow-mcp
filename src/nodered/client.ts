@@ -53,6 +53,14 @@ export class UpstreamError extends Error {
   }
 }
 
+function isSetCredentialValue(value: unknown): boolean {
+  if (value === null || value === undefined) return false;
+  if (typeof value === "string") return value.trim() !== "";
+  if (Array.isArray(value)) return value.length > 0;
+  if (typeof value === "object") return Object.keys(value as object).length > 0;
+  return true;
+}
+
 function hasEmptyCredentialValue(value: unknown): boolean {
   if (value === null || value === undefined) return true;
   if (typeof value === "string") return value.trim() === "";
@@ -298,6 +306,23 @@ export class NodeRedClient {
     const copy: NodeRedNode = { ...node };
     delete copy.credentials;
     return copy;
+  }
+
+  async getCredentialFlags(type: string, id: string): Promise<Record<string, boolean>> {
+    const path = `/credentials/${encodeURIComponent(type)}/${encodeURIComponent(id)}`;
+    const data = await this.request<Record<string, unknown>>("GET", path);
+    if (data === null || typeof data !== "object" || Array.isArray(data)) {
+      throw new McpError("ERR_SCHEMA_VALIDATION", `Node-RED GET ${path} response is not an object`, {
+        method: "GET",
+        path,
+      });
+    }
+    const entries = Object.entries(data).map(([key, value]): [string, boolean] => {
+      // Node-RED returns password fields as `has_<key>` booleans and other fields as their value.
+      if (key.startsWith("has_") && typeof value === "boolean") return [key.slice(4), value];
+      return [key, isSetCredentialValue(value)];
+    });
+    return Object.fromEntries(entries) as Record<string, boolean>;
   }
 
   async patchNode(id: string, patch: NodePatch): Promise<PostFlowsResult> {
