@@ -840,7 +840,7 @@ describe("set_runtime_state", () => {
     });
     expect(String(stopped.json.warning)).toMatch(/entire Node-RED flow runtime/i);
     expect(String(stopped.json.warning)).toMatch(/slow or network storage/i);
-    expect(String(stopped.json.warning)).toMatch(/600s/);
+    expect(String(stopped.json.warning)).toMatch(/several minutes/);
 
     const started = await callTool(client, "set_runtime_state", { state: "start" });
     expect(started.isError).toBe(false);
