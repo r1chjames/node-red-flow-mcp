@@ -19,7 +19,7 @@ export interface FlowsResponse {
   flows: NodeRedNode[];
 }
 
-export type DeploymentType = "nodes" | "flows" | "full" | "reload";
+export type DeploymentType = "nodes" | "flows" | "full";
 
 export interface PostFlowsRequest {
   flows: NodeRedNode[];

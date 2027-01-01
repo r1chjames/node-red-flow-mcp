@@ -422,9 +422,9 @@ export function registerDraftTools(
     {
       draft_id: z.string().min(1).describe("draft id returned by draft_begin"),
       deployment_type: z
-        .enum(["nodes", "flows", "full", "reload"])
+        .enum(["nodes", "flows", "full"])
         .optional()
-        .describe("intended deploy scope; informational, defaults to nodes"),
+        .describe("intended deploy scope: nodes, flows or full; informational, defaults to nodes"),
     },
     (args, context) =>
       invoke(async () => {

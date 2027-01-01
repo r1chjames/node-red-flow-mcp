@@ -161,9 +161,9 @@ export function registerDeployTools(
     {
       draft_id: z.string().min(1).describe("draft id returned by draft_begin"),
       deployment_type: z
-        .enum(["nodes", "flows", "full", "reload"])
+        .enum(["nodes", "flows", "full"])
         .optional()
-        .describe("deployment scope; defaults to nodes"),
+        .describe("deployment scope: nodes, flows or full; defaults to nodes"),
       note: z.string().min(1).max(500).describe("caller note recorded with the deploy"),
     },
     (args, context) =>

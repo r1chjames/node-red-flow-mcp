@@ -259,7 +259,7 @@ describe("deploy tool registration", () => {
     expect(Object.keys(deploySchema.properties).sort()).toEqual(["deployment_type", "draft_id", "note"]);
     expect(deploySchema.required?.sort()).toEqual(["draft_id", "note"]);
     expect(deploySchema.properties.deployment_type).toMatchObject({
-      enum: ["nodes", "flows", "full", "reload"],
+      enum: ["nodes", "flows", "full"],
     });
 
     const awaitTool = listed.tools.find((tool) => tool.name === "await_deploy");
@@ -440,6 +440,21 @@ describe("deploy tool registration", () => {
     });
     expect(tooLong.isError).toBe(true);
     expect(tooLong.json.code).toBe("ERR_SCHEMA_VALIDATION");
+
+    const reloadDeploy = await callTool(client, "draft_deploy", {
+      draft_id: "draft-1",
+      deployment_type: "reload",
+      note: "reload is gone",
+    });
+    expect(reloadDeploy.isError).toBe(true);
+    expect(reloadDeploy.json.code).toBe("ERR_SCHEMA_VALIDATION");
+
+    const reloadValidate = await callTool(client, "draft_validate", {
+      draft_id: "draft-1",
+      deployment_type: "reload",
+    });
+    expect(reloadValidate.isError).toBe(true);
+    expect(reloadValidate.json.code).toBe("ERR_SCHEMA_VALIDATION");
   });
 
   it("chit backend denial surfaces ERR_APPROVAL_DENIED through the tool and never executes", async () => {

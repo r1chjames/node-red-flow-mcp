@@ -32,7 +32,7 @@ import type { NodeSchemaLike } from "../validate/types.js";
 import { shutdown } from "../shutdown.js";
 import { validateDraft } from "../validate/validate.js";
 
-export type DeploymentType = "nodes" | "flows" | "full" | "reload";
+export type DeploymentType = "nodes" | "flows" | "full";
 export type DeployStatus = "pending" | "executed" | "failed" | "denied" | "expired";
 export type ApprovalBackendKind = "none" | "chit";
 
@@ -44,7 +44,7 @@ const DEPLOY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 /** A protected-flow note must flag the change explicitly (invariant 8). */
 export const PROTECTED_NOTE_FLAG = /\bprotected\b/i;
 const DEPLOY_STATUSES: readonly DeployStatus[] = ["pending", "executed", "failed", "denied", "expired"];
-const DEPLOYMENT_TYPES: readonly DeploymentType[] = ["nodes", "flows", "full", "reload"];
+const DEPLOYMENT_TYPES: readonly DeploymentType[] = ["nodes", "flows", "full"];
 const DEPLOY_APPROVAL_MODES: readonly ApprovalBackendKind[] = ["none", "chit"];
 let tmpCounter = 0;
 
