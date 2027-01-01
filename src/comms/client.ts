@@ -4,6 +4,7 @@ import {
   type CommsBufferStats,
   categoryForTopic,
 } from "./buffer.js";
+import type { TokenSource } from "../nodered/login.js";
 import { redactJsonText, redactSecrets } from "../sensitive.js";
 
 export type CommsState = "idle" | "connecting" | "connected" | "reconnecting" | "auth_failed" | "stopped";
@@ -83,7 +84,7 @@ export function commsUrlFromBaseUrl(baseUrl: string): string {
 
 export interface CommsClientOptions {
   url: string;
-  token?: string;
+  token?: string | TokenSource;
   buffer?: CommsRingBuffer;
   bufferOptions?: CommsRingBufferOptions;
   subscriptions?: readonly string[];
@@ -125,7 +126,7 @@ export class CommsClient {
   lastReconnectDelayMs?: number;
 
   private readonly url: string;
-  private readonly token?: string;
+  private readonly token?: string | TokenSource;
   private readonly subscriptions: readonly string[];
   private readonly wsFactory: CommsWebSocketFactory;
   private readonly backoff: CommsBackoff;
@@ -140,6 +141,9 @@ export class CommsClient {
   private reconnectTimer?: unknown;
   private authTimer?: unknown;
   private awaitingAuth = false;
+  private sentToken?: string;
+  /** A renewable token gets one fresh login per connection before the failure is final. */
+  private renewedToken = false;
   private replaying = false;
   private manualStop = false;
   private readonly stateWaiters = new Set<() => void>();
@@ -285,17 +289,35 @@ export class CommsClient {
         // Wait for auth resolution (ack/fail/close/grace timeout) before subscribing or
         // marking connected, so waitForConnected never resolves on an unauthenticated socket.
         this.awaitingAuth = true;
-        socket.send(JSON.stringify({ auth: this.token }));
-        this.authTimer = this.clock.setTimeout(() => {
-          this.authTimer = undefined;
-          if (this.socket === socket && this.awaitingAuth) this.completeHandshake(socket);
-        }, this.authTimeoutMs);
+        if (typeof this.token === "object") {
+          this.token.get().then(
+            (token) => this.sendAuth(socket, token),
+            (error: unknown) => this.handleSocketFailure(socket, error),
+          );
+        } else {
+          this.sendAuth(socket, this.token);
+        }
         return;
       }
       this.completeHandshake(socket);
     } catch (error) {
       this.handleSocketFailure(socket, error);
     }
+  }
+
+  private sendAuth(socket: CommsSocket, token: string | undefined): void {
+    if (this.socket !== socket || !this.awaitingAuth) return;
+    this.sentToken = token;
+    try {
+      socket.send(JSON.stringify({ auth: token }));
+    } catch (error) {
+      this.handleSocketFailure(socket, error);
+      return;
+    }
+    this.authTimer = this.clock.setTimeout(() => {
+      this.authTimer = undefined;
+      if (this.socket === socket && this.awaitingAuth) this.completeHandshake(socket);
+    }, this.authTimeoutMs);
   }
 
   private completeHandshake(socket: CommsSocket): void {
@@ -326,6 +348,7 @@ export class CommsClient {
     this.clearAuthTimer();
     this.replaying = false;
     this.buffer.endStatusReplay();
+    this.renewedToken = false;
     this.setState("connected");
   }
 
@@ -457,9 +480,8 @@ export class CommsClient {
       reason,
       this.hasToken()
         ? ""
-        : " (this Node-RED needs a login; the operator must set NODERED_TOKEN on the sidecar)",
+        : " (this Node-RED needs a login; the operator must set NODERED_USERNAME and NODERED_PASSWORD, or NODERED_TOKEN)",
     );
-    this.authError = error;
     this.lastError = error;
     this.clearReconnectTimer();
     this.clearAuthTimer();
@@ -474,6 +496,13 @@ export class CommsClient {
         // ignore close errors during auth failure
       }
     }
+    if (typeof this.token === "object" && !this.renewedToken && !this.manualStop) {
+      this.renewedToken = true;
+      if (this.sentToken !== undefined) this.token.invalidate(this.sentToken);
+      this.scheduleReconnect();
+      return;
+    }
+    this.authError = error;
     this.setState("auth_failed");
     if (!alreadyFailed) this.logger(error.message, error);
   }

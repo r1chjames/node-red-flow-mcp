@@ -27,12 +27,20 @@ describe("auth", () => {
   let tmp: string;
   let savedClientsFile: string | undefined;
   let savedAuditPath: string | undefined;
+  let savedNodeRedToken: string | undefined;
+  let savedNodeRedUsername: string | undefined;
+  let savedNodeRedPassword: string | undefined;
+  let savedMcpToken: string | undefined;
   let http: Server | undefined;
 
   beforeEach(() => {
     tmp = mkdtempSync(join(tmpdir(), "auth-test-"));
     savedClientsFile = process.env.MCP_CLIENTS_FILE;
     savedAuditPath = process.env.AUDIT_LOG_PATH;
+    savedNodeRedToken = process.env.NODERED_TOKEN;
+    savedNodeRedUsername = process.env.NODERED_USERNAME;
+    savedNodeRedPassword = process.env.NODERED_PASSWORD;
+    savedMcpToken = process.env.MCP_TOKEN;
   });
 
   afterEach(async () => {
@@ -46,6 +54,14 @@ describe("auth", () => {
     else process.env.MCP_CLIENTS_FILE = savedClientsFile;
     if (savedAuditPath === undefined) delete process.env.AUDIT_LOG_PATH;
     else process.env.AUDIT_LOG_PATH = savedAuditPath;
+    if (savedNodeRedToken === undefined) delete process.env.NODERED_TOKEN;
+    else process.env.NODERED_TOKEN = savedNodeRedToken;
+    if (savedNodeRedUsername === undefined) delete process.env.NODERED_USERNAME;
+    else process.env.NODERED_USERNAME = savedNodeRedUsername;
+    if (savedNodeRedPassword === undefined) delete process.env.NODERED_PASSWORD;
+    else process.env.NODERED_PASSWORD = savedNodeRedPassword;
+    if (savedMcpToken === undefined) delete process.env.MCP_TOKEN;
+    else process.env.MCP_TOKEN = savedMcpToken;
   });
 
   it("maps tokens to client identities across all four tiers", () => {
@@ -174,6 +190,22 @@ describe("auth", () => {
 
     process.env.MCP_CLIENTS_FILE = join(tmp, "does-not-exist.json");
     await expect(startHttpServer(0)).rejects.toThrow(/failed to read clients file/);
+    expect(http).toBeUndefined();
+  });
+
+  it("fails fast when Node-RED login env vars are half-configured or conflict", async () => {
+    process.env.MCP_TOKEN = "client-token";
+    delete process.env.MCP_CLIENTS_FILE;
+    process.env.AUDIT_LOG_PATH = join(tmp, "audit.jsonl");
+
+    process.env.NODERED_USERNAME = "admin";
+    delete process.env.NODERED_PASSWORD;
+    delete process.env.NODERED_TOKEN;
+    await expect(startHttpServer(0)).rejects.toThrow(/set together/);
+
+    process.env.NODERED_PASSWORD = "pw";
+    process.env.NODERED_TOKEN = "static-token";
+    await expect(startHttpServer(0)).rejects.toThrow(/not both/);
     expect(http).toBeUndefined();
   });
 });
