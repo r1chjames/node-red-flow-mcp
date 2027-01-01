@@ -90,7 +90,8 @@ jobs:
             printf '%s' "$init_resp" | grep -q '"serverInfo"'
             # Prove /data is writable by uid 10001 for both audit logs and git snapshots.
             docker exec "$name" sh -c 'test -s /data/audit.jsonl && git init -q /data/snapshots && test -d /data/snapshots/.git'
-            docker stop "$name"
+            docker stop "$name" >/dev/null
+            docker rm -f "$name" >/dev/null 2>&1 || true
             current_name=""
           }
 
