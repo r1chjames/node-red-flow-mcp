@@ -1,6 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { approvalBindingHash } from "../chit/client.js";
+import { approvalBindingHash, canonicalJson } from "../chit/client.js";
+import {
+  claimApprovalSettlement,
+  releaseApprovalSettlement,
+  sharedPendingApprovalStore,
+  ticketFromRecord,
+  waitForApprovalDecision,
+  type PendingApprovalRecord,
+  type PendingApprovalStore,
+} from "../deploy/approvals.js";
 import {
   approvalBackendFromEnv,
   DEFAULT_POLL_INTERVAL_MS,
@@ -23,6 +32,8 @@ export interface AdminToolsOptions {
   cache?: PaletteCache;
   /** Approval backend; defaults to approvalBackendFromEnv() (DEPLOY_APPROVAL none|chit). */
   backend?: ApprovalBackend;
+  /** Persisted pending approvals; defaults to the shared store. */
+  pendingStore?: PendingApprovalStore;
   approvalTimeoutMs?: number;
   pollIntervalMs?: number;
   now?: () => number;
@@ -71,6 +82,12 @@ const versionSchema = z
     { message: "must be an npm version or range, e.g. 1.2.3, ^1.2.0 or >=1.0.0 <2.0.0" },
   );
 
+const requestIdSchema = z
+  .string()
+  .min(1)
+  .optional()
+  .describe("resume a pending approval request returned by an earlier call, passing the same arguments");
+
 const RUNTIME_STATE_WARNING =
   "set_runtime_state stops or starts the entire Node-RED flow runtime (all flows, not just one tab). On Longhorn-backed /data, cold-starting a stopped Node-RED pod can take up to 600s.";
 
@@ -79,25 +96,6 @@ function blockingNodeIds(nodes: Array<{ id: string; type: string }>, types: Set<
     .filter((node) => types.has(node.type))
     .map((node) => node.id)
     .sort();
-}
-
-function approvalBinding(tool: string, args: Record<string, unknown>, baseRev: string): string {
-  return approvalBindingHash({ diff: { tool, args }, base_rev: baseRev, deployment_type: "admin" });
-}
-
-function adminRequest(
-  tool: string,
-  args: Record<string, unknown>,
-  baseRev: string,
-  note: string,
-): ApprovalRequest {
-  return {
-    deploy_id: `admin-${tool}-${randomUUID()}`,
-    binding_hash: approvalBinding(tool, args, baseRev),
-    base_rev: baseRev,
-    deployment_type: "admin",
-    note,
-  };
 }
 
 function approvalDenied(
@@ -114,46 +112,6 @@ function approvalDenied(
     ...(ticket.chit_request_id !== undefined ? { chit_request_id: ticket.chit_request_id } : {}),
     ...(ticket.reason !== undefined ? { reason: ticket.reason } : {}),
   });
-}
-
-async function waitForApproval(
-  backend: ApprovalBackend,
-  request: ApprovalRequest,
-  tool: string,
-  options: AdminToolsOptions,
-): Promise<ApprovalTicket> {
-  const now = options.now ?? Date.now;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
-  const timeoutMs = options.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
-  const deadline = now() + timeoutMs;
-
-  let ticket = await backend.requestApproval(request);
-  if (ticket.status === "approved") return ticket;
-  if (ticket.status === "denied" || ticket.status === "expired") {
-    throw approvalDenied(tool, backend, ticket);
-  }
-
-  for (;;) {
-    const decision = await backend.pollApproval(request, ticket);
-    if (decision.chit_request_id !== undefined) {
-      ticket = { ...ticket, chit_request_id: decision.chit_request_id };
-    }
-    if (decision.status === "approved") return decision;
-    if (decision.status === "denied" || decision.status === "expired") {
-      throw approvalDenied(tool, backend, decision);
-    }
-    const current = now();
-    if (current >= deadline) {
-      throw approvalDenied(
-        tool,
-        backend,
-        ticket,
-        `${tool} approval still pending after ${timeoutMs}ms; no change executed`,
-      );
-    }
-    await sleep(Math.max(1, Math.min(pollIntervalMs, deadline - current)));
-  }
 }
 
 function approvalView(
@@ -180,33 +138,214 @@ export function registerAdminTools(
   const cache = options.cache ?? createPaletteCache(options);
   const getCache = (): PaletteCache => cache;
   const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
+  const getPendingStore = (): PendingApprovalStore => options.pendingStore ?? sharedPendingApprovalStore();
+
+  async function settleAdminAction(input: {
+    backend: ApprovalBackend;
+    pendingStore: PendingApprovalStore;
+    record: PendingApprovalRecord;
+    ticket: ApprovalTicket;
+    run: (record: PendingApprovalRecord) => Promise<Record<string, unknown>>;
+  }): Promise<Record<string, unknown>> {
+    if (!claimApprovalSettlement(input.record.request_id)) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `${input.record.tool} approval request ${input.record.request_id} is already being settled`,
+        { tool: input.record.tool, request_id: input.record.request_id },
+      );
+    }
+    try {
+      return await settleAdminDecision(input);
+    } finally {
+      releaseApprovalSettlement(input.record.request_id);
+    }
+  }
+
+  async function settleAdminDecision(input: {
+    backend: ApprovalBackend;
+    pendingStore: PendingApprovalStore;
+    record: PendingApprovalRecord;
+    ticket: ApprovalTicket;
+    run: (record: PendingApprovalRecord) => Promise<Record<string, unknown>>;
+  }): Promise<Record<string, unknown>> {
+    const now = options.now ?? Date.now;
+    const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    const outcome = await waitForApprovalDecision({
+      backend: input.backend,
+      request: input.record.request,
+      ticket: input.ticket,
+      timeoutMs: options.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+      pollIntervalMs: options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS,
+      now,
+      sleep,
+    });
+    let record = input.record;
+    if (outcome.status === "pending") {
+      if (
+        outcome.ticket.chit_request_id !== undefined &&
+        outcome.ticket.chit_request_id !== record.chit_request_id
+      ) {
+        record = {
+          ...record,
+          chit_request_id: outcome.ticket.chit_request_id,
+          updated_at: new Date(now()).toISOString(),
+        };
+      }
+      input.pendingStore.save(record);
+      return {
+        tool: record.tool,
+        status: "pending",
+        request_id: record.request_id,
+        approval: {
+          backend: input.backend.kind,
+          status: "pending",
+          ...(record.chit_request_id !== undefined ? { chit_request_id: record.chit_request_id } : {}),
+        },
+      };
+    }
+    if (outcome.status === "denied" || outcome.status === "expired") {
+      input.pendingStore.delete(record.request_id);
+      throw approvalDenied(record.tool, input.backend, outcome.ticket);
+    }
+    input.pendingStore.delete(record.request_id);
+    const payload = await input.run(record);
+    return { ...payload, tool: record.tool, approval: approvalView(input.backend, outcome.ticket) };
+  }
+
+  async function runAdminAction(input: {
+    tool: string;
+    args: Record<string, unknown>;
+    baseRev: string;
+    note: string;
+    context: ServerContext;
+    requestId?: string;
+    types?: string[];
+    run: (record: PendingApprovalRecord) => Promise<Record<string, unknown>>;
+  }): Promise<Record<string, unknown>> {
+    const backend = getBackend();
+    const pendingStore = getPendingStore();
+    if (input.requestId !== undefined) {
+      const existing = pendingStore.get(input.requestId);
+      if (!existing) {
+        throw new McpError(
+          "ERR_SCHEMA_VALIDATION",
+          `${input.tool} approval request ${input.requestId} not found`,
+          {
+            tool: input.tool,
+            request_id: input.requestId,
+          },
+        );
+      }
+      if (existing.tool !== input.tool) {
+        throw new McpError(
+          "ERR_SCHEMA_VALIDATION",
+          `approval request ${input.requestId} was created for ${existing.tool}, not ${input.tool}`,
+          { tool: input.tool, request_id: input.requestId, created_for: existing.tool },
+        );
+      }
+      if (existing.owner !== input.context.identity.client) {
+        throw new McpError(
+          "ERR_TIER_FORBIDDEN",
+          `${input.tool} approval request ${input.requestId} is owned by another client`,
+          { tool: input.tool, request_id: input.requestId },
+        );
+      }
+      if (existing.backend !== backend.kind) {
+        throw new McpError(
+          "ERR_APPROVAL_DENIED",
+          `${input.tool} approval request ${input.requestId} was created with ${existing.backend} approval backend; refusing to settle with ${backend.kind} backend`,
+          {
+            tool: input.tool,
+            request_id: input.requestId,
+            created_backend: existing.backend,
+            current_backend: backend.kind,
+          },
+        );
+      }
+      if (canonicalJson(existing.args) !== canonicalJson(input.args)) {
+        throw new McpError(
+          "ERR_SCHEMA_VALIDATION",
+          `${input.tool} approval request ${input.requestId} was created for different arguments`,
+          { tool: input.tool, request_id: input.requestId },
+        );
+      }
+      return settleAdminAction({
+        backend,
+        pendingStore,
+        record: existing,
+        ticket: ticketFromRecord(existing),
+        run: input.run,
+      });
+    }
+    const requestId = randomUUID();
+    const request: ApprovalRequest = {
+      deploy_id: `admin-${input.tool}-${requestId}`,
+      binding_hash: approvalBindingHash({
+        diff: { tool: input.tool, args: input.args },
+        base_rev: input.baseRev,
+        deployment_type: "admin",
+      }),
+      base_rev: input.baseRev,
+      deployment_type: "admin",
+      note: input.note,
+      caller: input.context.identity.client,
+      diff_summary: `${input.tool} ${canonicalJson(input.args)}`,
+      affected_tabs: [],
+      protected: false,
+    };
+    const initial = await backend.requestApproval(request);
+    if (initial.status === "denied" || initial.status === "expired") {
+      throw approvalDenied(input.tool, backend, initial);
+    }
+    const nowIso = new Date((options.now ?? Date.now)()).toISOString();
+    const record: PendingApprovalRecord = {
+      request_id: requestId,
+      owner: input.context.identity.client,
+      tool: input.tool,
+      backend: backend.kind,
+      args: input.args,
+      request,
+      ...(input.types !== undefined ? { types: input.types } : {}),
+      ...(initial.chit_request_id !== undefined ? { chit_request_id: initial.chit_request_id } : {}),
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    if (initial.status === "pending") pendingStore.save(record);
+    return settleAdminAction({ backend, pendingStore, record, ticket: initial, run: input.run });
+  }
 
   tool(
     registrar,
     "admin",
     "install_module",
-    "Install a Node-RED node module via POST /nodes (optional version) and invalidate the palette cache on success. Requires admin tier and approval. The call waits for npm install to finish: under Longhorn-backed /data this can take minutes, so no short timeout is applied.",
+    'Install a Node-RED node module via POST /nodes (optional version) and invalidate the palette cache on success. Requires admin tier and approval. The call waits for npm install to finish: under Longhorn-backed /data this can take minutes, so no short timeout is applied. When approval is still pending at the timeout it returns {status:"pending", request_id, approval} with nothing installed; call again with the same arguments plus request_id to resume the same approval request.',
     {
       module: moduleNameSchema.describe("npm package name to install"),
       version: versionSchema.optional().describe("optional npm version or range to install"),
+      request_id: requestIdSchema,
     },
-    (args) =>
+    (args, context) =>
       invoke(async () => {
-        const backend = getBackend();
         const boundArgs: Record<string, unknown> = { module: args.module };
         if (args.version !== undefined) boundArgs.version = args.version;
-        // install_module does not read flows; base_rev is empty and the approval binds tool+args.
-        const request = adminRequest("install_module", boundArgs, "", `install module ${args.module}`);
-        const ticket = await waitForApproval(backend, request, "install_module", options);
-        await getClient().installModule(args.module, args.version);
-        getCache().invalidate();
-        return {
+        return runAdminAction({
           tool: "install_module",
-          module: args.module,
-          ...(args.version !== undefined ? { version: args.version } : {}),
-          installed: true,
-          approval: approvalView(backend, ticket),
-        };
+          args: boundArgs,
+          // install_module does not read flows; base_rev is empty and the approval binds tool+args.
+          baseRev: "",
+          note: `install module ${args.module}`,
+          context,
+          ...(args.request_id !== undefined ? { requestId: args.request_id } : {}),
+          run: async () => {
+            await getClient().installModule(args.module, args.version);
+            getCache().invalidate();
+            return {
+              module: args.module,
+              ...(args.version !== undefined ? { version: args.version } : {}),
+              installed: true,
+            };
+          },
+        });
       }),
   );
 
@@ -214,11 +353,48 @@ export function registerAdminTools(
     registrar,
     "admin",
     "remove_module",
-    "Remove a Node-RED node module only when zero active nodes use any of its types; refuses with ERR_SCHEMA_VALIDATION naming the blocking node ids otherwise. Requires admin tier and approval, and invalidates the palette cache on success.",
-    { module: moduleNameSchema.describe("installed npm package name to remove") },
-    (args) =>
+    'Remove a Node-RED node module only when zero active nodes use any of its types; refuses with ERR_SCHEMA_VALIDATION naming the blocking node ids otherwise. Requires admin tier and approval, and invalidates the palette cache on success. When approval is still pending at the timeout it returns {status:"pending", request_id, approval} with nothing removed; call again with the same arguments plus request_id to resume the same approval request.',
+    {
+      module: moduleNameSchema.describe("installed npm package name to remove"),
+      request_id: requestIdSchema,
+    },
+    (args, context) =>
       invoke(async () => {
         const adminClient = getClient();
+        const removeAfterApproval = async (record: PendingApprovalRecord) => {
+          if (record.types === undefined) {
+            throw new McpError(
+              "ERR_SCHEMA_VALIDATION",
+              `remove_module approval request ${record.request_id} has no recorded module types; start a new remove_module request`,
+              { tool: "remove_module", request_id: record.request_id },
+            );
+          }
+          const types = record.types;
+          // Re-check after approval so nodes added during the wait cannot be orphaned.
+          const current = await adminClient.getFlows();
+          const blockingAfter = blockingNodeIds(current.flows, new Set(types));
+          if (blockingAfter.length > 0) {
+            throw new McpError(
+              "ERR_SCHEMA_VALIDATION",
+              `cannot remove module "${args.module}": ${blockingAfter.length} active node(s) still use its types`,
+              { module: args.module, types, blocking_node_ids: blockingAfter },
+            );
+          }
+          await adminClient.removeModule(args.module);
+          getCache().invalidate();
+          return { module: args.module, removed: true, types };
+        };
+        if (args.request_id !== undefined) {
+          return runAdminAction({
+            tool: "remove_module",
+            args: { module: args.module },
+            baseRev: "",
+            note: `remove module ${args.module}`,
+            context,
+            requestId: args.request_id,
+            run: removeAfterApproval,
+          });
+        }
         const nodeSets = await adminClient.getNodes();
         const types = [
           ...new Set(
@@ -241,33 +417,15 @@ export function registerAdminTools(
             { module: args.module, types, blocking_node_ids: blocking },
           );
         }
-        const backend = getBackend();
-        const request = adminRequest(
-          "remove_module",
-          { module: args.module },
-          live.rev,
-          `remove module ${args.module}`,
-        );
-        const ticket = await waitForApproval(backend, request, "remove_module", options);
-        // Re-check after approval so nodes added during the wait cannot be orphaned.
-        const current = await adminClient.getFlows();
-        const blockingAfter = blockingNodeIds(current.flows, typeSet);
-        if (blockingAfter.length > 0) {
-          throw new McpError(
-            "ERR_SCHEMA_VALIDATION",
-            `cannot remove module "${args.module}": ${blockingAfter.length} active node(s) still use its types`,
-            { module: args.module, types, blocking_node_ids: blockingAfter },
-          );
-        }
-        await adminClient.removeModule(args.module);
-        getCache().invalidate();
-        return {
+        return runAdminAction({
           tool: "remove_module",
-          module: args.module,
-          removed: true,
+          args: { module: args.module },
+          baseRev: live.rev,
+          note: `remove module ${args.module}`,
+          context,
           types,
-          approval: approvalView(backend, ticket),
-        };
+          run: removeAfterApproval,
+        });
       }),
   );
 
@@ -275,26 +433,23 @@ export function registerAdminTools(
     registrar,
     "admin",
     "set_runtime_state",
-    `Start or stop the Node-RED flow runtime via POST /flows/state. Requires admin tier and approval. WARNING: ${RUNTIME_STATE_WARNING}`,
-    { state: z.enum(["start", "stop"]).describe("target runtime state") },
-    (args) =>
+    `Start or stop the Node-RED flow runtime via POST /flows/state. Requires admin tier and approval. WARNING: ${RUNTIME_STATE_WARNING} When approval is still pending at the timeout it returns {status:"pending", request_id, approval} with nothing changed; call again with the same arguments plus request_id to resume the same approval request.`,
+    { state: z.enum(["start", "stop"]).describe("target runtime state"), request_id: requestIdSchema },
+    (args, context) =>
       invoke(async () => {
-        const backend = getBackend();
-        // set_runtime_state does not read flows; base_rev is empty and the approval binds tool+args.
-        const request = adminRequest(
-          "set_runtime_state",
-          { state: args.state },
-          "",
-          `set runtime state ${args.state}`,
-        );
-        const ticket = await waitForApproval(backend, request, "set_runtime_state", options);
-        const result = await getClient().setRuntimeState(args.state);
-        return {
+        return runAdminAction({
           tool: "set_runtime_state",
-          state: result.state,
-          approval: approvalView(backend, ticket),
-          warning: RUNTIME_STATE_WARNING,
-        };
+          args: { state: args.state },
+          // set_runtime_state does not read flows; base_rev is empty and the approval binds tool+args.
+          baseRev: "",
+          note: `set runtime state ${args.state}`,
+          context,
+          ...(args.request_id !== undefined ? { requestId: args.request_id } : {}),
+          run: async () => {
+            const result = await getClient().setRuntimeState(args.state);
+            return { state: result.state, warning: RUNTIME_STATE_WARNING };
+          },
+        });
       }),
   );
 }

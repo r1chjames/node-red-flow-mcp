@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { approvalBindingHash } from "../chit/client.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import { CONFIG_FLOW_ID, computeDraftDiff, flowKeyOf, stripCredentialValues } from "../diff/diff.js";
@@ -9,6 +10,16 @@ import { computeBlastRadius } from "../validate/blast.js";
 import type { DeployExecutorClient } from "./executor.js";
 import { MAX_ERROR_PAYLOADS, prepareCommsWatch, watchCommsHealth, type PreparedWatch } from "./health.js";
 import {
+  claimApprovalSettlement,
+  releaseApprovalSettlement,
+  sharedPendingApprovalStore,
+  ticketFromRecord,
+  waitForApprovalDecision,
+  type PendingApprovalRecord,
+  type PendingApprovalStore,
+} from "./approvals.js";
+import {
+  approvalDiffSummary,
   PROTECTED_NOTE_FLAG,
   type ApprovalBackend,
   type ApprovalRequest,
@@ -41,6 +52,10 @@ export interface RollbackOptions {
   note?: string;
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
+  /** Persisted pending approval requests; defaults to the shared store. */
+  pendingStore?: PendingApprovalStore;
+  /** Resume a pending approval request returned by an earlier call instead of creating a new one. */
+  requestId?: string;
 }
 
 export interface AffectedNode {
@@ -64,6 +79,15 @@ export interface RollbackResult {
   health_watch: DeployHealthWatch;
   warnings?: RollbackWarning[];
 }
+
+export interface RollbackPendingResult {
+  status: "pending";
+  request_id: string;
+  restored_snapshot_id: string;
+  approval: { backend: string; status: "pending"; chit_request_id?: string };
+}
+
+export type RollbackOutcome = RollbackResult | RollbackPendingResult;
 
 function selectTarget(
   store: SnapshotStore,
@@ -105,46 +129,6 @@ function approvalDenied(
     ...(ticket.chit_request_id !== undefined ? { chit_request_id: ticket.chit_request_id } : {}),
     ...(ticket.reason !== undefined ? { reason: ticket.reason } : {}),
   });
-}
-
-async function waitForApproval(
-  options: RollbackOptions,
-  backend: ApprovalBackend,
-  request: ApprovalRequest,
-  restoredSnapshotId: string,
-): Promise<ApprovalTicket> {
-  const now = options.now ?? Date.now;
-  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_APPROVAL_POLL_INTERVAL_MS;
-  const timeoutMs = options.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
-  const deadline = now() + timeoutMs;
-
-  let ticket = await backend.requestApproval(request);
-  if (ticket.status === "approved") return ticket;
-  if (ticket.status === "denied" || ticket.status === "expired") {
-    throw approvalDenied(backend, ticket, restoredSnapshotId);
-  }
-
-  for (;;) {
-    const decision = await backend.pollApproval(request, ticket);
-    if (decision.chit_request_id !== undefined) {
-      ticket = { ...ticket, chit_request_id: decision.chit_request_id };
-    }
-    if (decision.status === "approved") return decision;
-    if (decision.status === "denied" || decision.status === "expired") {
-      throw approvalDenied(backend, decision, restoredSnapshotId);
-    }
-    const current = now();
-    if (current >= deadline) {
-      throw approvalDenied(
-        backend,
-        ticket,
-        restoredSnapshotId,
-        `rollback to ${restoredSnapshotId} approval still pending after ${timeoutMs}ms; no restore executed`,
-      );
-    }
-    await sleep(Math.max(1, Math.min(pollIntervalMs, deadline - current)));
-  }
 }
 
 function touchedFromDiff(diff: ReturnType<typeof computeDraftDiff>): Set<string> {
@@ -202,41 +186,300 @@ function changesSinceDeploy(
   return { affected, warnings };
 }
 
-export async function rollbackFlows(options: RollbackOptions): Promise<RollbackResult> {
+export async function rollbackFlows(options: RollbackOptions): Promise<RollbackOutcome> {
   const client = options.client;
   const store = options.snapshotStore;
+  const pendingStore = options.pendingStore ?? sharedPendingApprovalStore();
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_APPROVAL_POLL_INTERVAL_MS;
+  const timeoutMs = options.approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS;
 
-  const target = selectTarget(store, options.snapshotId);
-  const live = await client.getFlows();
-  const { affected, warnings } = changesSinceDeploy(target.flows, live.flows);
-  const recordedRev = target.metadata.rev_after;
-  if (recordedRev !== undefined && live.rev !== recordedRev && options.acknowledgeChanges !== true) {
-    const list = affected.map((node) => `${nodeLabel(node)} [${node.change}]`).join(", ");
+  let pending: PendingApprovalRecord;
+  let ticket: ApprovalTicket;
+  if (options.requestId !== undefined) {
+    const existing = pendingStore.get(options.requestId);
+    if (!existing) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `rollback approval request ${options.requestId} not found`,
+        {
+          request_id: options.requestId,
+        },
+      );
+    }
+    if (existing.tool !== "rollback") {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `approval request ${options.requestId} was created for ${existing.tool}, not rollback`,
+        { request_id: options.requestId, tool: existing.tool },
+      );
+    }
+    if (existing.owner !== options.caller) {
+      throw new McpError(
+        "ERR_TIER_FORBIDDEN",
+        `rollback approval request ${options.requestId} is owned by another client`,
+        { request_id: options.requestId },
+      );
+    }
+    if (existing.backend !== options.backend.kind) {
+      throw new McpError(
+        "ERR_APPROVAL_DENIED",
+        `rollback approval request ${options.requestId} was created with ${existing.backend} approval backend; refusing to settle with ${options.backend.kind} backend`,
+        {
+          request_id: options.requestId,
+          created_backend: existing.backend,
+          current_backend: options.backend.kind,
+        },
+      );
+    }
+    if (options.snapshotId !== undefined && existing.args.snapshot_id !== options.snapshotId) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `rollback approval request ${options.requestId} was created for a different snapshot`,
+        { request_id: options.requestId, snapshot_id: options.snapshotId },
+      );
+    }
+    if (
+      options.acknowledgeChanges !== undefined &&
+      existing.args.acknowledge_changes !== options.acknowledgeChanges
+    ) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `rollback approval request ${options.requestId} was created with different acknowledge_changes`,
+        { request_id: options.requestId },
+      );
+    }
+    if (options.note !== undefined && existing.request.note !== options.note) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `rollback approval request ${options.requestId} was created with a different note`,
+        { request_id: options.requestId },
+      );
+    }
+    pending = existing;
+    ticket = ticketFromRecord(existing);
+  } else {
+    const target = selectTarget(store, options.snapshotId);
+    const live = await client.getFlows();
+    const { affected, warnings } = changesSinceDeploy(target.flows, live.flows);
+    const recordedRev = target.metadata.rev_after;
+    if (recordedRev !== undefined && live.rev !== recordedRev && options.acknowledgeChanges !== true) {
+      const list = affected.map((node) => `${nodeLabel(node)} [${node.change}]`).join(", ");
+      throw new McpError(
+        "ERR_STALE_REV",
+        `rollback to ${target.metadata.id} refused: live rev ${live.rev} differs from ${recordedRev} recorded after its deploy; ${
+          affected.length > 0
+            ? `${affected.length} node(s) changed since then: ${list}`
+            : "no node-level changes were detected"
+        }; pass acknowledge_changes: true to overwrite them`,
+        {
+          restored_snapshot_id: target.metadata.id,
+          expected_rev: recordedRev,
+          live_rev: live.rev,
+          affected_nodes: affected,
+          acknowledge: {
+            tool: "rollback",
+            args: { snapshot_id: target.metadata.id, acknowledge_changes: true },
+          },
+          ...(warnings.length > 0 ? { credential_warnings: warnings } : {}),
+        },
+      );
+    }
+    const note = options.note ?? `rollback to ${target.metadata.id}`;
+    // Credentials are never posted back, so they must not count as a touched protected flow.
+    const restoreFlows = stripCredentialValues(target.flows);
+    const protectedTabsOf = (baseFlows: NodeRedNode[]): string[] =>
+      computeBlastRadius(
+        { flows: restoreFlows, ops: [] },
+        {
+          base_flows: stripCredentialValues(baseFlows),
+          protectedFlows: options.protectedFlows?.() ?? protectedFlowsFromEnv(),
+        },
+      ).protected_tabs;
+    const protectedTabs = protectedTabsOf(live.flows);
+    if (protectedTabs.length > 0) {
+      const tabsLabel = protectedTabs.join(", ");
+      if (options.backend.kind !== "chit") {
+        throw new McpError(
+          "ERR_PROTECTED_FLOW",
+          `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none): edit the flow in the Node-RED editor, or enable Chit (DEPLOY_APPROVAL=chit)`,
+          {
+            restored_snapshot_id: target.metadata.id,
+            protected_tabs: protectedTabs,
+            backend: options.backend.kind,
+          },
+        );
+      }
+      if (!PROTECTED_NOTE_FLAG.test(note)) {
+        throw new McpError(
+          "ERR_PROTECTED_FLOW",
+          `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; flag explicitly in note (include "protected" and the reason) so Chit approval can be requested`,
+          {
+            restored_snapshot_id: target.metadata.id,
+            protected_tabs: protectedTabs,
+            backend: options.backend.kind,
+          },
+        );
+      }
+    }
+    const plannedDiff = computeDraftDiff(stripCredentialValues(live.flows), restoreFlows, live.rev);
+    const requestId = randomUUID();
+    const changedTabs = plannedDiff.flows.filter((flow) => flow.changed).map((flow) => flow.label);
+    const request: ApprovalRequest = {
+      deploy_id: `rollback-${target.metadata.id}`,
+      binding_hash: approvalBindingHash({
+        diff: plannedDiff,
+        base_rev: live.rev,
+        deployment_type: "flows",
+      }),
+      base_rev: live.rev,
+      deployment_type: "flows",
+      note,
+      caller: options.caller,
+      diff_summary: approvalDiffSummary(plannedDiff.totals, changedTabs),
+      affected_tabs: changedTabs,
+      protected: protectedTabs.length > 0,
+    };
+    const initial = await options.backend.requestApproval(request);
+    if (initial.status === "denied" || initial.status === "expired") {
+      throw approvalDenied(options.backend, initial, target.metadata.id);
+    }
+    const nowIso = new Date(now()).toISOString();
+    pending = {
+      request_id: requestId,
+      owner: options.caller,
+      tool: "rollback",
+      backend: options.backend.kind,
+      args: {
+        snapshot_id: target.metadata.id,
+        ...(options.acknowledgeChanges !== undefined
+          ? { acknowledge_changes: options.acknowledgeChanges }
+          : {}),
+        note,
+      },
+      request,
+      ...(initial.chit_request_id !== undefined ? { chit_request_id: initial.chit_request_id } : {}),
+      protected_tabs: protectedTabs,
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    if (initial.status === "pending") pendingStore.save(pending);
+    ticket = initial;
+  }
+
+  if (!claimApprovalSettlement(pending.request_id)) {
+    throw new McpError(
+      "ERR_SCHEMA_VALIDATION",
+      `rollback approval request ${pending.request_id} is already being settled`,
+      { request_id: pending.request_id },
+    );
+  }
+  try {
+    return await settleRollback(options, pending, ticket, {
+      pendingStore,
+      now,
+      sleep,
+      pollIntervalMs,
+      timeoutMs,
+    });
+  } finally {
+    releaseApprovalSettlement(pending.request_id);
+  }
+}
+
+async function settleRollback(
+  options: RollbackOptions,
+  pendingInput: PendingApprovalRecord,
+  ticket: ApprovalTicket,
+  env: {
+    pendingStore: PendingApprovalStore;
+    now: () => number;
+    sleep: (ms: number) => Promise<void>;
+    pollIntervalMs: number;
+    timeoutMs: number;
+  },
+): Promise<RollbackOutcome> {
+  const client = options.client;
+  const store = options.snapshotStore;
+  const { pendingStore, now, sleep, pollIntervalMs, timeoutMs } = env;
+  let pending = pendingInput;
+  const outcome = await waitForApprovalDecision({
+    backend: options.backend,
+    request: pending.request,
+    ticket,
+    timeoutMs,
+    pollIntervalMs,
+    now,
+    sleep,
+  });
+
+  const restoredSnapshotId = typeof pending.args.snapshot_id === "string" ? pending.args.snapshot_id : "";
+  if (outcome.status === "pending") {
+    if (
+      outcome.ticket.chit_request_id !== undefined &&
+      outcome.ticket.chit_request_id !== pending.chit_request_id
+    ) {
+      pending = {
+        ...pending,
+        chit_request_id: outcome.ticket.chit_request_id,
+        updated_at: new Date(now()).toISOString(),
+      };
+    }
+    pendingStore.save(pending);
+    return {
+      status: "pending",
+      request_id: pending.request_id,
+      restored_snapshot_id: restoredSnapshotId,
+      approval: {
+        backend: options.backend.kind,
+        status: "pending",
+        ...(pending.chit_request_id !== undefined ? { chit_request_id: pending.chit_request_id } : {}),
+      },
+    };
+  }
+  if (outcome.status === "denied" || outcome.status === "expired") {
+    pendingStore.delete(pending.request_id);
+    throw approvalDenied(options.backend, outcome.ticket, restoredSnapshotId);
+  }
+
+  pendingStore.delete(pending.request_id);
+  const approvedTicket = outcome.ticket;
+  const target = selectTarget(store, restoredSnapshotId);
+  const restoreFlows = stripCredentialValues(target.flows);
+  const plannedRev = pending.request.base_rev;
+  const plannedProtectedTabs = pending.protected_tabs ?? [];
+
+  // Re-fetch right before snapshotting/POSTing so a concurrent deploy cannot be clobbered.
+  const current = await client.getFlows();
+  if (current.rev !== plannedRev) {
     throw new McpError(
       "ERR_STALE_REV",
-      `rollback to ${target.metadata.id} refused: live rev ${live.rev} differs from ${recordedRev} recorded after its deploy; ${
-        affected.length > 0
-          ? `${affected.length} node(s) changed since then: ${list}`
-          : "no node-level changes were detected"
-      }; pass acknowledge_changes: true to overwrite them`,
+      `live rev ${current.rev} changed since rollback planning (expected ${plannedRev}); no restore executed`,
       {
         restored_snapshot_id: target.metadata.id,
-        expected_rev: recordedRev,
-        live_rev: live.rev,
-        affected_nodes: affected,
-        acknowledge: {
-          tool: "rollback",
-          args: { snapshot_id: target.metadata.id, acknowledge_changes: true },
-        },
-        ...(warnings.length > 0 ? { credential_warnings: warnings } : {}),
+        expected_rev: plannedRev,
+        live_rev: current.rev,
       },
     );
   }
-  const note = options.note ?? `rollback to ${target.metadata.id}`;
-  // Credentials are never posted back, so they must not count as a touched protected flow.
-  const restoreFlows = stripCredentialValues(target.flows);
+
+  const { warnings } = changesSinceDeploy(target.flows, current.flows);
+  const diff = computeDraftDiff(stripCredentialValues(current.flows), restoreFlows, current.rev);
+  const currentHash = approvalBindingHash({
+    diff,
+    base_rev: plannedRev,
+    deployment_type: "flows",
+  });
+  if (currentHash !== pending.request.binding_hash) {
+    throw new McpError("ERR_STALE_REV", `live flows changed since rollback planning; no restore executed`, {
+      restored_snapshot_id: target.metadata.id,
+      expected_binding_hash: pending.request.binding_hash,
+      current_binding_hash: currentHash,
+    });
+  }
+  const diffSummary = `${diff.totals.added} added, ${diff.totals.modified} modified, ${diff.totals.removed} removed`;
+  const touched = touchedFromDiff(diff);
   const protectedTabsOf = (baseFlows: NodeRedNode[]): string[] =>
     computeBlastRadius(
       { flows: restoreFlows, ops: [] },
@@ -245,64 +488,7 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
         protectedFlows: options.protectedFlows?.() ?? protectedFlowsFromEnv(),
       },
     ).protected_tabs;
-  const protectedTabs = protectedTabsOf(live.flows);
-  if (protectedTabs.length > 0) {
-    const tabsLabel = protectedTabs.join(", ");
-    if (options.backend.kind !== "chit") {
-      throw new McpError(
-        "ERR_PROTECTED_FLOW",
-        `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; approval is mandatory and the Chit backend is disabled (DEPLOY_APPROVAL=none): edit the flow in the Node-RED editor, or enable Chit (DEPLOY_APPROVAL=chit)`,
-        {
-          restored_snapshot_id: target.metadata.id,
-          protected_tabs: protectedTabs,
-          backend: options.backend.kind,
-        },
-      );
-    }
-    if (!PROTECTED_NOTE_FLAG.test(note)) {
-      throw new McpError(
-        "ERR_PROTECTED_FLOW",
-        `rollback to ${target.metadata.id} touches protected flow(s) [${tabsLabel}]; flag explicitly in note (include "protected" and the reason) so Chit approval can be requested`,
-        {
-          restored_snapshot_id: target.metadata.id,
-          protected_tabs: protectedTabs,
-          backend: options.backend.kind,
-        },
-      );
-    }
-  }
-  const plannedDiff = computeDraftDiff(stripCredentialValues(live.flows), restoreFlows, live.rev);
-  const request: ApprovalRequest = {
-    deploy_id: `rollback-${target.metadata.id}`,
-    binding_hash: approvalBindingHash({
-      diff: plannedDiff,
-      base_rev: live.rev,
-      deployment_type: "flows",
-    }),
-    base_rev: live.rev,
-    deployment_type: "flows",
-    note,
-  };
-  const ticket = await waitForApproval(options, options.backend, request, target.metadata.id);
-
-  // Re-fetch right before snapshotting/POSTing so a concurrent deploy cannot be clobbered.
-  const current = await client.getFlows();
-  if (current.rev !== live.rev) {
-    throw new McpError(
-      "ERR_STALE_REV",
-      `live rev ${current.rev} changed since rollback planning (expected ${live.rev}); no restore executed`,
-      {
-        restored_snapshot_id: target.metadata.id,
-        expected_rev: live.rev,
-        live_rev: current.rev,
-      },
-    );
-  }
-
-  const diff = computeDraftDiff(stripCredentialValues(current.flows), restoreFlows, current.rev);
-  const diffSummary = `${diff.totals.added} added, ${diff.totals.modified} modified, ${diff.totals.removed} removed`;
-  const touched = touchedFromDiff(diff);
-  const newlyProtected = protectedTabsOf(current.flows).filter((id) => !protectedTabs.includes(id));
+  const newlyProtected = protectedTabsOf(current.flows).filter((id) => !plannedProtectedTabs.includes(id));
   if (newlyProtected.length > 0) {
     const tabsLabel = newlyProtected.join(", ");
     throw new McpError(
@@ -328,7 +514,9 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
       deployment_type: "flows",
       rev_before: current.rev,
       snapshot_kind: "rollback",
-      ...(ticket.chit_request_id !== undefined ? { chit_request_id: ticket.chit_request_id } : {}),
+      ...(approvedTicket.chit_request_id !== undefined
+        ? { chit_request_id: approvedTicket.chit_request_id }
+        : {}),
     },
   });
 
@@ -416,7 +604,9 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackR
     approval: {
       backend: options.backend.kind,
       status: "approved",
-      ...(ticket.chit_request_id !== undefined ? { chit_request_id: ticket.chit_request_id } : {}),
+      ...(approvedTicket.chit_request_id !== undefined
+        ? { chit_request_id: approvedTicket.chit_request_id }
+        : {}),
     },
     health_watch: healthWatch,
     ...(warnings.length > 0 ? { warnings } : {}),

@@ -112,6 +112,23 @@ export interface ApprovalRequest {
   base_rev: string;
   deployment_type: DeploymentType | "admin";
   note?: string;
+  /** Who or what is asking, shown to the approver. */
+  caller?: string;
+  /** Credential-free description of the change, shown to the approver. */
+  diff_summary?: string;
+  /** Tabs/flow labels the change touches. */
+  affected_tabs?: string[];
+  /** True when the change touches a protected flow (invariant 8). */
+  protected?: boolean;
+}
+
+/** Credential-free one-line summary of what changed, for the approver. */
+export function approvalDiffSummary(
+  totals: { added: number; modified: number; removed: number },
+  tabs: string[],
+): string {
+  const base = `${totals.added} added, ${totals.modified} modified, ${totals.removed} removed`;
+  return tabs.length > 0 ? `${base} (${tabs.join(", ")})` : base;
 }
 
 export type ApprovalState = "pending" | "approved" | "denied" | "expired";
@@ -148,6 +165,24 @@ function fromChitStatus(status: ChitRequestStatus, requestId: string, reason?: s
   return ticket;
 }
 
+/** Refuse an approval bound to a different hash than the request (issue #90). */
+function checkApprovalBinding(
+  request: ApprovalRequest,
+  chitRequestId: string,
+  bindingHash: string | undefined,
+): void {
+  if (bindingHash === undefined || bindingHash === request.binding_hash) return;
+  throw new McpError(
+    "ERR_APPROVAL_DENIED",
+    `chit gateway approval ${chitRequestId} is bound to ${bindingHash}, not the requested ${request.binding_hash}; refusing`,
+    {
+      chit_request_id: chitRequestId,
+      expected_binding_hash: request.binding_hash,
+      received_binding_hash: bindingHash,
+    },
+  );
+}
+
 export class ChitApprovalBackend implements ApprovalBackend {
   readonly kind = "chit" as const;
   private readonly client: ChitGatewayClient;
@@ -158,12 +193,14 @@ export class ChitApprovalBackend implements ApprovalBackend {
 
   async requestApproval(request: ApprovalRequest): Promise<ApprovalTicket> {
     const created = await this.client.requestAction(request);
+    checkApprovalBinding(request, created.request_id, created.binding_hash);
     return fromChitStatus(created.status, created.request_id);
   }
 
   async pollApproval(request: ApprovalRequest, ticket: ApprovalTicket): Promise<ApprovalTicket> {
     const requestId = ticket.chit_request_id ?? request.deploy_id;
     const result = await this.client.pollStatus(requestId);
+    checkApprovalBinding(request, result.request_id, result.binding_hash);
     return fromChitStatus(result.status, result.request_id, result.reason);
   }
 }
@@ -636,12 +673,17 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
     deployment_type: deploymentType,
   });
   const deployId = randomUUID();
+  const changedTabs = preview.flows.filter((flow) => flow.changed).map((flow) => flow.label);
   const request: ApprovalRequest = {
     deploy_id: deployId,
     binding_hash: bindingHash,
     base_rev: draft.base_rev,
     deployment_type: deploymentType,
     note: input.note,
+    caller: input.ownerClient,
+    diff_summary: approvalDiffSummary(preview.totals, changedTabs),
+    affected_tabs: changedTabs,
+    protected: validation.blast_radius.protected_flow,
   };
   const ticket = await deps.backend.requestApproval(request);
   const nowIso = new Date((deps.now ?? Date.now)()).toISOString();
@@ -727,12 +769,17 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
     status: "pending",
     ...(record.chit_request_id !== undefined ? { chit_request_id: record.chit_request_id } : {}),
   };
+  const changedTabs = record.preview.flows.filter((flow) => flow.changed).map((flow) => flow.label);
   const request: ApprovalRequest = {
     deploy_id: record.deploy_id,
     binding_hash: record.binding_hash,
     base_rev: record.base_rev,
     deployment_type: record.deployment_type,
     ...(record.note !== undefined ? { note: record.note } : {}),
+    caller: record.owner,
+    diff_summary: approvalDiffSummary(record.preview.totals, changedTabs),
+    affected_tabs: changedTabs,
+    protected: record.protected_flow,
   };
 
   for (;;) {
@@ -835,7 +882,13 @@ export async function awaitDeploy(input: AwaitDeployInput, deps: DeployDeps): Pr
             deps.stateStore.save(next);
             throw error;
           }
-          if (error instanceof McpError && error.code === "ERR_POST_DEPLOY_ERRORS") propagate = error;
+          if (
+            error instanceof McpError &&
+            (error.code === "ERR_POST_DEPLOY_ERRORS" ||
+              (error.code === "ERR_APPROVAL_DENIED" && error.details?.rollback !== undefined))
+          ) {
+            propagate = error;
+          }
         }
         deps.stateStore.save(next);
         if (propagate !== undefined) throw propagate;

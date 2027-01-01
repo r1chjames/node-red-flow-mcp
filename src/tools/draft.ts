@@ -34,7 +34,7 @@ export interface DraftToolsOptions {
 
 const refSchema = z.string().min(1).max(128).describe('symbolic ref alias such as "$solar_in"');
 const idSchema = z.string().min(1).max(128);
-const fieldsSchema = z.record(z.unknown()).describe("fields to merge into the target node");
+const fieldsSchema = z.record(z.string(), z.unknown()).describe("fields to merge into the target node");
 
 const patchOpSchema = z.discriminatedUnion("op", [
   z

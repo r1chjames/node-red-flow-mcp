@@ -710,6 +710,70 @@ describe("chit backend", () => {
     expect(deploy.preview.flows.find((flow) => flow.flow_id === "tab1")?.protected).toBe(true);
   });
 
+  it("sends the caller, diff summary, affected tabs and protected flag to chit", async () => {
+    const draftId = beginDraft();
+    const { backend, calls } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-ctx", status: "pending" } }
+        : { json: { request_id: "req-ctx", status: "pending" } },
+    );
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, note: "protected: adjust heating" },
+      makeDeps({ backend, protectedFlows: () => new Set(["tab1"]) }),
+    );
+    expect(deploy.protected_flow).toBe(true);
+    expect(calls[0]?.body).toMatchObject({
+      caller: OWNER,
+      affected_tabs: ["Test Tab"],
+      protected: true,
+    });
+    expect(String(calls[0]?.body.diff_summary)).toContain("1 modified");
+    expect(String(calls[0]?.body.diff_summary)).toContain("Test Tab");
+  });
+
+  it("refuses an approval reply bound to a different hash and never executes", async () => {
+    const draftId = beginDraft();
+    const otherHash = "f".repeat(64);
+    const { backend } = chitBackendWith((call) =>
+      call.method === "POST"
+        ? { json: { request_id: "req-mismatch", status: "pending" } }
+        : { json: { request_id: "req-mismatch", status: "approved", binding_hash: otherHash } },
+    );
+    const deps = makeDeps({ backend });
+    const deploy = await draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "chit deploy" }, deps);
+    const error = await expectMcpRejection(
+      awaitDeploy({ deploy_id: deploy.deploy_id, ownerClient: OWNER, timeout_s: 25 }, deps),
+      "ERR_APPROVAL_DENIED",
+    );
+    expect(error.details).toMatchObject({
+      chit_request_id: "req-mismatch",
+      received_binding_hash: otherHash,
+    });
+    expect(String(error.details?.expected_binding_hash)).toMatch(/^[0-9a-f]{64}$/);
+    expect(error.details?.expected_binding_hash).not.toBe(otherHash);
+    expect(executor.calls).toHaveLength(0);
+    expect(JSON.parse(readFileSync(stateFile(deploy.deploy_id), "utf8")).status).toBe("pending");
+  });
+
+  it("refuses a request-action reply bound to a different hash before creating state", async () => {
+    const draftId = beginDraft();
+    const otherHash = "e".repeat(64);
+    const { backend } = chitBackendWith(() => ({
+      json: { request_id: "req-create", status: "pending", binding_hash: otherHash },
+    }));
+    const deps = makeDeps({ backend });
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "chit deploy" }, deps),
+      "ERR_APPROVAL_DENIED",
+    );
+    expect(error.details).toMatchObject({
+      chit_request_id: "req-create",
+      received_binding_hash: otherHash,
+    });
+    expect(readdirSync(join(tmp, "deploys")).filter((name) => name.endsWith(".json"))).toEqual([]);
+    expect(executor.calls).toHaveLength(0);
+  });
+
   it("binds the hash and returns pending at the 25s timeout boundary", async () => {
     const draftId = beginDraft();
     const { backend, calls } = chitBackendWith((call) =>

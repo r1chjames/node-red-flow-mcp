@@ -12,6 +12,7 @@ import {
   type AutoRollbackPolicyConfig,
   type AutoRollbackRequest,
 } from "../../src/deploy/policy.js";
+import { PendingApprovalStore } from "../../src/deploy/approvals.js";
 import { type RollbackOptions, type RollbackResult } from "../../src/deploy/rollback.js";
 import { NoneApprovalBackend, type ApprovalBackend, type ApprovalTicket } from "../../src/deploy/state.js";
 import { McpError } from "../../src/errors.js";
@@ -339,6 +340,53 @@ describe("evaluateAutoRollback auto mode never skips the snapshot-first path", (
     const postedConfig = state.postArgs?.flows.find((node) => node.id === "cfg1");
     expect(postedConfig).toBeDefined();
     expect(postedConfig).not.toHaveProperty("credentials");
+  });
+
+  it("auto mode throws ERR_APPROVAL_DENIED with a resume offer when approval stays pending", async () => {
+    const targetId = commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const pendingDir = mkdtempSync(join(tmpdir(), "policy-approvals-"));
+    try {
+      const pending: ApprovalBackend = {
+        kind: "chit",
+        requestApproval: async () => ({ status: "pending", chit_request_id: "chit-p" }),
+        pollApproval: async () => ({ status: "pending", chit_request_id: "chit-p" }),
+      };
+      const req = {
+        client: makeMockClient(state, store),
+        snapshotStore: store,
+        backend: pending,
+        caller: CALLER,
+        healthWatchMs: 0,
+        protectedFlows: () => new Set(),
+        pendingStore: new PendingApprovalStore({ dir: pendingDir }),
+        approvalTimeoutMs: 100,
+        pollIntervalMs: 20,
+        errors: 1,
+        deployId: "deploy-1",
+        snapshotId: targetId,
+        revBefore: "rev-1",
+        revAfter: "rev-2",
+      } as unknown as AutoRollbackRequest;
+
+      let caught: unknown;
+      try {
+        await evaluateAutoRollback(req, config("auto"));
+      } catch (error) {
+        caught = error;
+      }
+      expect(caught).toBeInstanceOf(McpError);
+      const error = caught as McpError;
+      expect(error.code).toBe("ERR_APPROVAL_DENIED");
+      expect(error.details).toMatchObject({
+        restored_snapshot_id: targetId,
+        rollback: { tool: "rollback", args: { snapshot_id: targetId } },
+      });
+      expect(typeof error.details?.request_id).toBe("string");
+      expect(state.postCalls).toBe(0);
+    } finally {
+      rmSync(pendingDir, { recursive: true, force: true });
+    }
   });
 
   it("propose never calls rollbackFlows even on a trip", async () => {

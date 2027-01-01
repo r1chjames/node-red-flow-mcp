@@ -3,6 +3,7 @@ import type { CommsEvent } from "../comms/buffer.js";
 import { protectedFlows as protectedFlowsFromEnv } from "../config/protected.js";
 import type { DeployExecutorClient } from "../deploy/executor.js";
 import { prepareCommsWatch, type PreparedWatch } from "../deploy/health.js";
+import type { PendingApprovalStore } from "../deploy/approvals.js";
 import { rollbackFlows } from "../deploy/rollback.js";
 import { approvalBackendFromEnv, type ApprovalBackend } from "../deploy/state.js";
 import { McpError } from "../errors.js";
@@ -21,6 +22,8 @@ export interface InjectToolsOptions {
   snapshotStore?: SnapshotStore | (() => SnapshotStore);
   /** Approval backend for rollback; defaults to approvalBackendFromEnv(). */
   backend?: ApprovalBackend;
+  /** Persisted pending rollback approvals; defaults to the shared store. */
+  pendingStore?: PendingApprovalStore;
   /** /comms client for event capture / rollback health watch; defaults to the shared comms client. */
   comms?: CommsClientLike | (() => CommsClientLike);
   /** Protected tab ids; defaults to the #31 env/file allowlist. */
@@ -179,7 +182,7 @@ export function registerInjectTools(
     registrar,
     "deploy",
     "rollback",
-    "Restore a prior git snapshot of flows (default: latest deploy snapshot), snapshotting current live flows first, using the live rev and a full flows deployment, then verifying runtime state and watching /comms.",
+    'Restore a prior git snapshot of flows (default: latest deploy snapshot), snapshotting current live flows first, using the live rev and a full flows deployment, then verifying runtime state and watching /comms. When approval is still pending at the timeout it returns {status:"pending", request_id, approval} with nothing changed; call again with the same arguments plus request_id to resume the same approval request.',
     {
       snapshot_id: z
         .string()
@@ -198,6 +201,11 @@ export function registerInjectTools(
         .describe(
           'caller note recorded with the approval; a rollback touching a protected flow must include "protected"',
         ),
+      request_id: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("resume a pending rollback approval request returned by an earlier call"),
     },
     (args, context) =>
       invoke(async () =>
@@ -213,6 +221,8 @@ export function registerInjectTools(
           ...(args.snapshot_id !== undefined ? { snapshotId: args.snapshot_id } : {}),
           ...(args.acknowledge_changes !== undefined ? { acknowledgeChanges: args.acknowledge_changes } : {}),
           ...(args.note !== undefined ? { note: args.note } : {}),
+          ...(args.request_id !== undefined ? { requestId: args.request_id } : {}),
+          ...(options.pendingStore !== undefined ? { pendingStore: options.pendingStore } : {}),
           comms: getCommsSource(),
           ...(options.healthWatchMs !== undefined ? { healthWatchMs: options.healthWatchMs } : {}),
           ...(options.healthPollIntervalMs !== undefined

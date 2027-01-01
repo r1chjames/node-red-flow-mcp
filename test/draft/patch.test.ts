@@ -986,10 +986,10 @@ describe("draft_patch MCP tool", () => {
     const ops = input.properties.ops as {
       type: string;
       minItems: number;
-      items: { anyOf: Array<{ properties: { op: { const: string } } }> };
+      items: { oneOf: Array<{ properties: { op: { const: string } } }> };
     };
     expect(ops).toMatchObject({ type: "array", minItems: 1 });
-    const opNames = ops.items.anyOf.map((variant) => variant.properties.op.const).sort();
+    const opNames = ops.items.oneOf.map((variant) => variant.properties.op.const).sort();
     expect(opNames).toEqual(
       [
         "add_tab",
