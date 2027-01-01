@@ -1,8 +1,9 @@
 import { parse } from "acorn";
 import type { ErrorCode } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
+import { isConfigNode, isStructuralNode } from "../nodes.js";
 import { findRedactedPlaceholder, REDACTED } from "../sensitive.js";
-import { computeBlastRadius, isConfigNode, isStructuralNode, schemaLookup } from "./blast.js";
+import { computeBlastRadius, schemaLookup } from "./blast.js";
 import { checkJsonata } from "./jsonata.js";
 import type {
   DraftInput,

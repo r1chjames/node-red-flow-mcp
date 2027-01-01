@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { NodeRedNode } from "../nodered/types.js";
 import { canonicalJson } from "../chit/client.js";
+import { isPlainRecord } from "../nodes.js";
 import { redactSecrets, redactString } from "../sensitive.js";
 import { unifiedDiff } from "./unified.js";
 
@@ -56,12 +57,6 @@ export function deepStripCredentials(value: unknown): unknown {
 
 export function stripCredentialValues(flows: NodeRedNode[]): NodeRedNode[] {
   return deepStripCredentials(flows) as NodeRedNode[];
-}
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 export function deepEqual(a: unknown, b: unknown): boolean {

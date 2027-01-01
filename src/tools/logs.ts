@@ -2,7 +2,7 @@ import { z } from "zod";
 import { McpError } from "../errors.js";
 import { UpstreamError } from "../nodered/client.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import { invoke, readTool } from "./inspect.js";
+import { invoke, readTool } from "./shared.js";
 
 const DEFAULT_LIMIT = 200;
 const MAX_LIMIT = 1000;

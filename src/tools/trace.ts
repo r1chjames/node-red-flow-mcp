@@ -1,10 +1,9 @@
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { McpError, isMcpError } from "../errors.js";
-import { UpstreamError } from "../nodered/client.js";
+import { McpError } from "../errors.js";
 import type { ProbeEvent, ProbeEventsQuery, ProbeEventsResponse } from "../nodered/types.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
 import { clientFromEnv } from "./inspect.js";
+import { invoke, readTool } from "./shared.js";
 
 /** The Node-RED operations needed by the trace tool. */
 export interface TraceClient {
@@ -31,63 +30,6 @@ interface Hop {
   port: number | null;
   ts: number;
   summary: string;
-}
-
-function ok(payload: unknown): CallToolResult {
-  return { content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-async function invoke(action: () => Promise<unknown>): Promise<CallToolResult> {
-  try {
-    return ok(await action());
-  } catch (error) {
-    if (isMcpError(error)) return errorResult(error.toJSON());
-    if (error instanceof UpstreamError) {
-      return errorResult({
-        message: error.message,
-        upstream: true,
-        status: error.status,
-        method: error.method,
-        path: error.path,
-      });
-    }
-    if (error instanceof Error) return errorResult({ message: error.message });
-    return errorResult({ message: String(error) });
-  }
-}
-
-function readTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape).strict();
-  registrar.registerTool({
-    name,
-    description,
-    tier: "read",
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data);
-    },
-  });
 }
 
 function eventKey(event: ProbeEvent): string {

@@ -15,6 +15,7 @@ import { registerReadPrompts } from "./prompts/read.js";
 import { ERR_TIER_FORBIDDEN, TierForbiddenError, ToolRegistry, type Tier } from "./tiers.js";
 import { stopSharedDraftStore } from "./draft/store.js";
 import { stopSharedCommsClient } from "./tools/comms.js";
+import { errorResult } from "./tools/shared.js";
 import { shutdown } from "./shutdown.js";
 
 const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
@@ -95,17 +96,13 @@ function resultOutcome(result: CallToolResult): string {
   return "error";
 }
 
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
 function registerTieredTool(
   server: McpServer,
   context: ServerContext,
   definition: TieredToolDefinition,
 ): void {
   context.registry.register(definition.name, definition.tier);
-  const validate = definition.inputSchema ? z.object(definition.inputSchema) : undefined;
+  const validate = definition.inputSchema ? z.object(definition.inputSchema).strict() : undefined;
   // The SDK parses declared input schemas before invoking the callback, which would
   // turn a forbidden caller's malformed args into a schema error instead of a tier
   // refusal. Register permissively and enforce tier, audit and zod validation here.
@@ -240,7 +237,7 @@ export function createMcpServer(options: CreateMcpServerOptions = {}): McpServer
         name: tool.name,
         description: tool.description,
         inputSchema: tool.inputSchema
-          ? (zodToJsonSchema(z.object(tool.inputSchema), {
+          ? (zodToJsonSchema(z.object(tool.inputSchema).strict(), {
               strictUnions: true,
               pipeStrategy: "input",
             }) as { type: "object" } & Record<string, unknown>)

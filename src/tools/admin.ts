@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { approvalBindingHash } from "../chit/client.js";
 import {
@@ -13,8 +12,9 @@ import { McpError } from "../errors.js";
 import type { NodeRedClient } from "../nodered/client.js";
 import type { PaletteCache } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import { clientFromEnv, invoke } from "./inspect.js";
+import { clientFromEnv } from "./inspect.js";
 import { createPaletteCache } from "./palette.js";
+import { invoke, tool } from "./shared.js";
 
 export interface AdminToolsOptions {
   /** Override the Admin API client (tests); defaults to NODERED_URL / NODERED_TOKEN. */
@@ -79,40 +79,6 @@ function blockingNodeIds(nodes: Array<{ id: string; type: string }>, types: Set<
     .filter((node) => types.has(node.type))
     .map((node) => node.id)
     .sort();
-}
-
-function errorResult(payload: Record<string, unknown>): CallToolResult {
-  return { isError: true, content: [{ type: "text", text: JSON.stringify(payload) }] };
-}
-
-function adminTool<S extends z.ZodRawShape>(
-  registrar: ToolRegistrar,
-  name: string,
-  description: string,
-  shape: S,
-  handler: (args: z.infer<z.ZodObject<S>>, context: ServerContext) => Promise<CallToolResult>,
-): void {
-  const schema = z.object(shape).strict();
-  registrar.registerTool({
-    name,
-    description,
-    tier: "admin",
-    inputSchema: shape,
-    handler: (rawArgs: Record<string, unknown>, context: ServerContext) => {
-      const parsed = schema.safeParse(rawArgs);
-      if (!parsed.success) {
-        return Promise.resolve(
-          errorResult({
-            code: "ERR_SCHEMA_VALIDATION",
-            tool: name,
-            message: `invalid arguments for tool "${name}"`,
-            issues: parsed.error.issues.map((issue) => ({ path: issue.path, message: issue.message })),
-          }),
-        );
-      }
-      return handler(parsed.data, context);
-    },
-  });
 }
 
 function approvalBinding(tool: string, args: Record<string, unknown>, baseRev: string): string {
@@ -215,8 +181,9 @@ export function registerAdminTools(
   const getCache = (): PaletteCache => cache;
   const getBackend = (): ApprovalBackend => options.backend ?? approvalBackendFromEnv();
 
-  adminTool(
+  tool(
     registrar,
+    "admin",
     "install_module",
     "Install a Node-RED node module via POST /nodes (optional version) and invalidate the palette cache on success. Requires admin tier and approval. The call waits for npm install to finish: under Longhorn-backed /data this can take minutes, so no short timeout is applied.",
     {
@@ -243,8 +210,9 @@ export function registerAdminTools(
       }),
   );
 
-  adminTool(
+  tool(
     registrar,
+    "admin",
     "remove_module",
     "Remove a Node-RED node module only when zero active nodes use any of its types; refuses with ERR_SCHEMA_VALIDATION naming the blocking node ids otherwise. Requires admin tier and approval, and invalidates the palette cache on success.",
     { module: moduleNameSchema.describe("installed npm package name to remove") },
@@ -303,8 +271,9 @@ export function registerAdminTools(
       }),
   );
 
-  adminTool(
+  tool(
     registrar,
+    "admin",
     "set_runtime_state",
     `Start or stop the Node-RED flow runtime via POST /flows/state. Requires admin tier and approval. WARNING: ${RUNTIME_STATE_WARNING}`,
     { state: z.enum(["start", "stop"]).describe("target runtime state") },

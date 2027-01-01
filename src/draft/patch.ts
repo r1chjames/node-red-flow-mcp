@@ -1,4 +1,5 @@
 import { McpError } from "../errors.js";
+import { isConfigNode, isPlainRecord, isStructuralNode } from "../nodes.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { tierAllows, type Tier } from "../tiers.js";
 import { nodeReferencesId } from "../references.js";
@@ -184,29 +185,14 @@ interface WorkState {
 }
 
 const NO_SCHEMAS: PatchSchemaSource = { get: async () => undefined };
-const STRUCTURAL_TYPES = new Set(["tab", "subflow", "group", "comment"]);
 const RESERVED_ADD_KEYS = new Set(["op", "ref", "id", "z", "type", "fields"]);
 const NODE_CORE_KEYS = new Set(["id", "type", "z", "credentials"]);
 const NODE_WIDTH = 200;
 const NODE_HEIGHT = 40;
 const GROUP_PAD = 20;
 
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
-  const proto: unknown = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
-}
-
-function isStructural(node: NodeRedNode): boolean {
-  return STRUCTURAL_TYPES.has(node.type);
-}
-
 function isFlowDefinition(node: NodeRedNode): boolean {
   return node.type === "tab" || node.type === "subflow";
-}
-
-function isSubflowInstance(node: NodeRedNode): boolean {
-  return node.type.startsWith("subflow:");
 }
 
 function flowOf(node: NodeRedNode): string | undefined {
@@ -215,11 +201,6 @@ function flowOf(node: NodeRedNode): string | undefined {
 
 function flowInScope(state: Pick<WorkState, "flowIds">, flowId: string): boolean {
   return state.flowIds === undefined || state.flowIds.includes(flowId);
-}
-
-function isConfigNode(node: NodeRedNode): boolean {
-  if (flowOf(node) !== undefined) return false;
-  return !isStructural(node) && !isSubflowInstance(node);
 }
 
 function requireObject(value: unknown, label: string): Record<string, unknown> {
@@ -343,7 +324,7 @@ function deepMerge(target: Record<string, unknown>, patch: Record<string, unknow
 function referencingNodes(state: WorkState, target: NodeRedNode): string[] {
   const refs: string[] = [];
   for (const node of state.flows) {
-    if (node.id === target.id || isStructural(node)) continue;
+    if (node.id === target.id || isStructuralNode(node.type)) continue;
     if (nodeReferencesId(node, target.id)) {
       refs.push(node.id);
     }
@@ -499,7 +480,7 @@ function assertConfigRef(state: WorkState, field: string, configType: string, va
 
 async function applyAddNode(state: WorkState, op: AddNodeOp, opIndex: number): Promise<void> {
   const type = requireNonEmptyString(op.type, "add_node.type");
-  if (STRUCTURAL_TYPES.has(type) || type.startsWith("subflow:")) {
+  if (isStructuralNode(type) || type.startsWith("subflow:")) {
     throw new McpError(
       "ERR_SCHEMA_VALIDATION",
       `add_node: type "${type}" must be added with its dedicated op`,
@@ -703,7 +684,7 @@ async function effectiveOutputs(state: WorkState, node: NodeRedNode): Promise<nu
 
 function requireWireEndpoint(state: WorkState, id: string, role: string): NodeRedNode {
   const node = requireNode(state, id, `wire.${role}`);
-  if (isStructural(node)) {
+  if (isStructuralNode(node.type)) {
     throw new McpError("ERR_SCHEMA_VALIDATION", `wire: ${role} node "${id}" cannot be wired`, { id });
   }
   if (typeof node.z !== "string" || node.z === "") {
@@ -793,7 +774,7 @@ function applyCreateGroup(state: WorkState, op: CreateGroupOp, opIndex: number):
     const memberId = resolveTarget(state, memberInput, "create_group.nodes");
     if (memberIds.includes(memberId)) continue;
     const member = requireNode(state, memberId, "create_group");
-    if (isStructural(member)) {
+    if (isStructuralNode(member.type)) {
       throw new McpError("ERR_SCHEMA_VALIDATION", `create_group: node "${memberId}" cannot be grouped`, {
         id: memberId,
       });
