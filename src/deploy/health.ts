@@ -40,11 +40,8 @@ function eventNodeId(event: CommsEvent): string | undefined {
 
 function debugEventMatchesError(event: CommsEvent): boolean {
   const { data } = event;
-  if (typeof data.level === "number" && data.level >= 40) return true;
-  if (typeof data.level === "string") {
-    const level = data.level.toLowerCase();
-    if (level === "error" || level === "fatal") return true;
-  }
+  // Node-RED log levels: 10 fatal, 20 error, 30 warn. Only warnings and errors are sent here.
+  if (typeof data.level === "number" && data.level <= 20) return true;
   return ERROR_MSG_PATTERN.test(serializeMsg(data.msg));
 }
 

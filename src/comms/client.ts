@@ -4,6 +4,7 @@ import {
   type CommsBufferStats,
   categoryForTopic,
 } from "./buffer.js";
+import { redactJsonText, redactSecrets } from "../sensitive.js";
 
 export type CommsState = "idle" | "connecting" | "connected" | "reconnecting" | "auth_failed" | "stopped";
 
@@ -91,8 +92,13 @@ export interface CommsClientOptions {
   clock?: CommsClock;
   random?: () => number;
   logger?: (message: string, error?: unknown) => void;
-  /** Grace period for servers that do not acknowledge `{auth}` before subscribing. */
+  /**
+   * Grace period for servers that do not acknowledge `{auth}` before subscribing. Node-RED
+   * 5.0.10 always answers, and rejects the connection if subscribed to before it has.
+   */
   authTimeoutMs?: number;
+  /** How long to wait for the end of the status replay after subscribing. */
+  replayTimeoutMs?: number;
 }
 
 export interface CommsClientStats {
@@ -127,12 +133,14 @@ export class CommsClient {
   private readonly random: () => number;
   private readonly logger: (message: string, error?: unknown) => void;
   private readonly authTimeoutMs: number;
+  private readonly replayTimeoutMs: number;
 
   private socket?: CommsSocket;
   private socketListeners: Array<[string, (event: unknown) => void]> = [];
   private reconnectTimer?: unknown;
   private authTimer?: unknown;
   private awaitingAuth = false;
+  private replaying = false;
   private manualStop = false;
   private readonly stateWaiters = new Set<() => void>();
 
@@ -145,7 +153,8 @@ export class CommsClient {
     this.backoff = { ...DEFAULT_COMMS_BACKOFF, ...options.backoff };
     this.clock = options.clock ?? defaultCommsClock;
     this.random = options.random ?? Math.random;
-    this.authTimeoutMs = options.authTimeoutMs ?? 250;
+    this.authTimeoutMs = options.authTimeoutMs ?? 5_000;
+    this.replayTimeoutMs = options.replayTimeoutMs ?? 500;
     this.logger =
       options.logger ??
       ((message, error) => {
@@ -222,6 +231,7 @@ export class CommsClient {
   private openSocket(targetState: "connecting" | "reconnecting"): void {
     this.clearAuthTimer();
     this.awaitingAuth = false;
+    this.replaying = false;
     this.setState(targetState);
     let socket: CommsSocket;
     try {
@@ -290,8 +300,11 @@ export class CommsClient {
 
   private completeHandshake(socket: CommsSocket): void {
     if (this.socket !== socket || this.state === "auth_failed" || this.state === "connected") return;
+    if (this.replaying) return;
     this.clearAuthTimer();
     this.awaitingAuth = false;
+    this.replaying = true;
+    this.buffer.beginStatusReplay();
     try {
       for (const topic of this.subscriptions) {
         socket.send(JSON.stringify({ subscribe: topic }));
@@ -300,6 +313,19 @@ export class CommsClient {
       this.handleSocketFailure(socket, error);
       return;
     }
+    if (this.replayTimeoutMs <= 0) this.finishReplay();
+    else this.authTimer = this.clock.setTimeout(() => this.finishReplay(), this.replayTimeoutMs);
+  }
+
+  /**
+   * Connected only once the replay is over: callers can then trust the current statuses, and a
+   * deploy health watch does not mistake an old error status for a new one.
+   */
+  private finishReplay(): void {
+    if (!this.replaying) return;
+    this.clearAuthTimer();
+    this.replaying = false;
+    this.buffer.endStatusReplay();
     this.setState("connected");
   }
 
@@ -360,11 +386,21 @@ export class CommsClient {
       this.malformedFrames++;
       return;
     }
+    // Node-RED sends events in batches; only auth replies are single objects.
+    for (const message of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (this.socket !== socket) return;
+      this.handleParsed(socket, message);
+    }
+  }
+
+  private handleParsed(socket: CommsSocket, parsed: unknown): void {
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       this.malformedFrames++;
       return;
     }
     const msg = parsed as Record<string, unknown>;
+
+    if (msg.topic === "hb") return; // heartbeat
 
     if ("auth" in msg) {
       if (msg.auth === "ok" || msg.auth === true) {
@@ -381,12 +417,12 @@ export class CommsClient {
       typeof msg.data === "object" &&
       !Array.isArray(msg.data)
     ) {
-      this.buffer.push(
-        categoryForTopic(msg.topic),
-        msg.topic,
-        msg.data as Record<string, unknown>,
-        this.clock.now(),
-      );
+      const category = categoryForTopic(msg.topic);
+      const data = redactSecrets(msg.data) as Record<string, unknown>;
+      if (typeof data.msg === "string") data.msg = redactJsonText(data.msg);
+      this.buffer.push(category, msg.topic, data, this.clock.now());
+      // Subscriptions are answered in order, so a notification means every status has arrived.
+      if (category === "notification") this.finishReplay();
       return;
     }
 

@@ -1,6 +1,6 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import type { CommsRingBuffer, CommsEvent } from "../comms/buffer.js";
+import { statusNodeId, type CommsRingBuffer, type CommsEvent } from "../comms/buffer.js";
 import {
   CommsAuthError,
   CommsClient,
@@ -9,8 +9,10 @@ import {
   type CommsState,
 } from "../comms/client.js";
 import { McpError } from "../errors.js";
+import type { NodeRedClient } from "../nodered/client.js";
 import { redactSecrets } from "../sensitive.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
+import { clientFromEnv } from "./inspect.js";
 import { invoke, readTool } from "./shared.js";
 
 export interface CommsClientLike {
@@ -18,6 +20,7 @@ export interface CommsClientLike {
   readonly state: CommsState;
   readonly lastError?: Error;
   readonly authError?: CommsAuthError;
+  readonly malformedFrames?: number;
   start(): void;
   stop(): void;
   waitForConnected(timeoutMs: number): Promise<boolean>;
@@ -26,6 +29,8 @@ export interface CommsClientLike {
 export interface CommsToolsOptions {
   /** Override the shared comms client (tests); defaults to the module singleton. */
   client?: CommsClientLike;
+  /** Override the Admin API client (tests); get_status needs it to filter by flow. */
+  nodeRed?: Pick<NodeRedClient, "getFlows">;
   /** Max time to wait for the WS connection before failing. */
   waitTimeoutMs?: number;
 }
@@ -96,27 +101,24 @@ async function ensureConnected(client: CommsClientLike, timeoutMs: number): Prom
   }
 }
 
+/** The numbers get_debug accepts for its `level` filter. */
 const LEVEL_BY_NUMBER: Record<number, string> = { 1: "error", 2: "warn", 3: "info" };
 
-function normalizeLevel(raw: unknown): string {
-  if (typeof raw === "number" && LEVEL_BY_NUMBER[raw] !== undefined) return LEVEL_BY_NUMBER[raw];
-  if (typeof raw === "string") {
-    const lower = raw.toLowerCase();
-    if (lower === "warning") return "warn";
-    if (lower === "debug") return "info";
-    return lower;
-  }
-  return "info";
+/** Node-RED log levels: 10 fatal, 20 error, 30 warn. Output of a debug node has no level. */
+function eventLevel({ level }: Record<string, unknown>): string {
+  if (typeof level !== "number" || level > 30) return "info";
+  return level <= 20 ? "error" : "warn";
 }
 
-function eventLevel(data: Record<string, unknown>): string {
-  if (data.level !== undefined) return normalizeLevel(data.level);
-  const msg = data.msg;
-  if (msg !== null && typeof msg === "object" && !Array.isArray(msg)) {
-    const nested = (msg as Record<string, unknown>).level;
-    if (nested !== undefined) return normalizeLevel(nested);
-  }
-  return "info";
+/** Shown when Node-RED sent something this client cannot read, so lost events are visible. */
+function malformedView(client: CommsClientLike): { malformed_frames?: number } {
+  return client.malformedFrames ? { malformed_frames: client.malformedFrames } : {};
+}
+
+function wantedLevelName(raw: string | number): string {
+  if (typeof raw === "number") return LEVEL_BY_NUMBER[raw];
+  if (raw === "warning") return "warn";
+  return raw === "debug" ? "info" : raw;
 }
 
 const DURATION_UNITS: Record<string, number> = { ms: 1, s: 1000, m: 60_000, h: 3_600_000 };
@@ -153,12 +155,10 @@ function debugEventView(event: CommsEvent): Record<string, unknown> {
   return redactSecrets(view) as Record<string, unknown>;
 }
 
-function statusEventView(id: string, event: CommsEvent): Record<string, unknown> {
-  const { data } = event;
+function statusEventView(event: CommsEvent): Record<string, unknown> {
   const view = {
-    id,
-    ...(typeof data.z === "string" ? { flow: data.z } : {}),
-    status: data.status,
+    id: statusNodeId(event.topic),
+    status: event.data,
     timestamp: new Date(event.timestamp).toISOString(),
   };
   return redactSecrets(view) as Record<string, unknown>;
@@ -194,12 +194,7 @@ export function registerCommsTools(
         await ensureConnected(client, waitTimeoutMs);
         const nowMs = Date.now();
         const sinceMs = args.since !== undefined ? parseSince(args.since, nowMs) : undefined;
-        const wantedLevel =
-          args.level !== undefined
-            ? typeof args.level === "number"
-              ? LEVEL_BY_NUMBER[args.level]
-              : normalizeLevel(args.level)
-            : undefined;
+        const wantedLevel = args.level !== undefined ? wantedLevelName(args.level) : undefined;
         const events = client.buffer
           .snapshot("debug")
           .filter((event) => {
@@ -215,6 +210,7 @@ export function registerCommsTools(
           connected: true,
           count: events.length,
           dropped: client.buffer.stats().categories.debug.dropped,
+          ...malformedView(client),
           events,
         };
       });
@@ -224,27 +220,22 @@ export function registerCommsTools(
   readTool(
     registrar,
     "get_status",
-    "Get latest buffered Node-RED /comms status per node id (one entry per id, last event wins; sorted by id). Filter by flow (tab id z). Returns statuses plus dropped count.",
+    "Get the current status badge (text, fill, shape) of every node that has one, sorted by node id. Filter by flow (tab id z). timestamp is when the sidecar received the status, which can be later than when the node set it.",
     {
       flow: z.string().min(1).optional().describe("flow/tab id (z)"),
     },
     (args) => {
       return invokeComms(getClient, async (client) => {
         await ensureConnected(client, waitTimeoutMs);
-        const latest = new Map<string, Record<string, unknown>>();
-        for (const event of client.buffer.snapshot("status")) {
-          const id = event.data.id;
-          if (typeof id !== "string" || id === "") continue;
-          if (args.flow !== undefined && event.data.z !== args.flow) continue;
-          latest.set(id, statusEventView(id, event));
+        let events = client.buffer.currentStatuses();
+        if (args.flow !== undefined) {
+          // Status events do not say which flow the node is on.
+          const { flows } = await (options.nodeRed ?? clientFromEnv()).getFlows();
+          const inFlow = new Set(flows.filter((node) => node.z === args.flow).map((node) => node.id));
+          events = events.filter((event) => inFlow.has(statusNodeId(event.topic)));
         }
-        const statuses = [...latest.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([, view]) => view);
-        return {
-          connected: true,
-          count: statuses.length,
-          dropped: client.buffer.stats().categories.status.dropped,
-          statuses,
-        };
+        const statuses = events.map(statusEventView);
+        return { connected: true, count: statuses.length, ...malformedView(client), statuses };
       });
     },
   );

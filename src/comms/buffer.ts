@@ -90,6 +90,11 @@ function cloneData(data: Record<string, unknown>): Record<string, unknown> {
   return cloneValue(data, new WeakMap<object, unknown>()) as Record<string, unknown>;
 }
 
+/** Node-RED puts the node id of a status event only in its topic. */
+export function statusNodeId(topic: string): string {
+  return topic.slice("status/".length);
+}
+
 export class CommsRingBuffer {
   private readonly maxEntriesPerCategory: number;
   private readonly maxTotalBytes: number;
@@ -102,6 +107,10 @@ export class CommsRingBuffer {
   };
   private totalBytes = 0;
   private seq = 0;
+  /** Current status per node, kept apart from the ring so busy nodes cannot evict quiet ones. */
+  private statuses = new Map<string, CommsEvent>();
+  /** Statuses from before a reconnect; set while Node-RED is replaying the current ones. */
+  private previousStatuses?: Map<string, CommsEvent>;
 
   constructor(options: CommsRingBufferOptions = {}) {
     const maxEntriesPerCategory = options.maxEntriesPerCategory ?? DEFAULT_MAX_ENTRIES_PER_CATEGORY;
@@ -118,6 +127,7 @@ export class CommsRingBuffer {
 
   push(category: CommsCategory, topic: string, data: Record<string, unknown>, timestamp = Date.now()): void {
     const bytes = measureBytes(topic, data);
+    if (category === "status" && this.recordStatus({ category, topic, timestamp, data, bytes })) return;
     if (bytes > this.maxTotalBytes) {
       this.dropped[category]++;
       return;
@@ -141,6 +151,34 @@ export class CommsRingBuffer {
       this.dropped[this.events[oldest].category]++;
       this.removeAt(oldest);
     }
+  }
+
+  /** Returns true when the event only repeats a status already known before a reconnect. */
+  private recordStatus(event: CommsEvent): boolean {
+    const id = statusNodeId(event.topic);
+    const known = this.previousStatuses?.get(id);
+    const repeated = known !== undefined && JSON.stringify(known.data) === JSON.stringify(event.data);
+    // Node-RED clears a status by sending an empty one.
+    if (Object.keys(event.data).length === 0) this.statuses.delete(id);
+    else this.statuses.set(id, repeated ? known : event);
+    return repeated;
+  }
+
+  /** Call before subscribing: Node-RED answers with every status it currently holds. */
+  beginStatusReplay(): void {
+    this.previousStatuses = new Map([...(this.previousStatuses ?? []), ...this.statuses]);
+    this.statuses = new Map();
+  }
+
+  endStatusReplay(): void {
+    this.previousStatuses = undefined;
+  }
+
+  /** The current status event of each node, sorted by node id. */
+  currentStatuses(): CommsEvent[] {
+    return [...this.statuses.entries()]
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, event]) => ({ ...event, data: cloneData(event.data) }));
   }
 
   private removeAt(index: number): void {
@@ -195,6 +233,7 @@ export class CommsRingBuffer {
   clear(): void {
     this.events.length = 0;
     this.totalBytes = 0;
+    this.statuses.clear();
     // Keep seq monotonic so cursors captured before clear() still see post-clear events.
     for (const category of COMMS_CATEGORIES) this.dropped[category] = 0;
   }

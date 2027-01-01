@@ -186,7 +186,7 @@ describe("comms tool registration", () => {
 
     const status = await callTool(client, "get_status");
     expect(status.isError).toBe(false);
-    expect(status.json).toMatchObject({ connected: true, count: 0, dropped: 0, statuses: [] });
+    expect(status.json).toMatchObject({ connected: true, count: 0, statuses: [] });
   });
 });
 
@@ -196,21 +196,27 @@ describe("get_debug filtering", () => {
     fake.push(
       "debug",
       "debug/n1",
-      { id: "n1", name: "Tank sensor", z: "tab_1", msg: "hot", level: 1 },
+      { id: "n1", name: "Tank sensor", z: "tab_1", msg: "hot", level: 20 },
       1_000,
     );
-    fake.push("debug", "debug/n2", { id: "n2", name: "Pump", z: "tab_2", msg: "cold", level: 2 }, 2_000);
-    fake.push("debug", "debug/n1", { id: "n1", name: "Tank sensor", z: "tab_1", msg: "ok", level: 3 }, 3_000);
+    fake.push("debug", "debug/n2", { id: "n2", name: "Pump", z: "tab_2", msg: "cold", level: 30 }, 2_000);
+    fake.push("debug", "debug/n1", { id: "n1", name: "Tank sensor", z: "tab_1", msg: "ok" }, 3_000);
     fake.push(
       "debug",
       "debug/n3",
-      { id: "n3", name: "Inherited", z: "tab_1", msg: { level: 2, text: "nested warn" } },
+      {
+        id: "n3",
+        name: "Payload",
+        z: "tab_1",
+        msg: '{"level":20,"text":"not a log level"}',
+        format: "Object",
+      },
       4_000,
     );
     return fake;
   }
 
-  it("returns all events with normalized fields and nested level", async () => {
+  it("returns all events with normalized fields and Node-RED log levels", async () => {
     const { client: fake } = seedDebug();
     const client = await connectComms(fake);
 
@@ -225,10 +231,10 @@ describe("get_debug filtering", () => {
       name: "Tank sensor",
       flow: "tab_1",
       level: "error",
-      level_value: 1,
+      level_value: 20,
       msg: "hot",
     });
-    expect(events[3]).toMatchObject({ level: "warn", msg: { level: 2, text: "nested warn" } });
+    expect(events.map((event) => event.level)).toEqual(["error", "warn", "info", "info"]);
   });
 
   it("filters by node id, node name, flow, and level", async () => {
@@ -244,12 +250,12 @@ describe("get_debug filtering", () => {
     expect(await ids({ node: "Pump" })).toEqual(["n2"]);
     expect(await ids({ flow: "tab_1" })).toEqual(["n1", "n1", "n3"]);
     expect(await ids({ level: "error" })).toEqual(["n1"]);
-    expect(await ids({ level: 2 })).toEqual(["n2", "n3"]);
-    expect(await ids({ level: "warn" })).toEqual(["n2", "n3"]);
-    expect(await ids({ level: "warning" })).toEqual(["n2", "n3"]);
-    expect(await ids({ level: "info" })).toEqual(["n1"]);
-    expect(await ids({ level: "debug" })).toEqual(["n1"]);
-    expect(await ids({ flow: "tab_1", level: "info" })).toEqual(["n1"]);
+    expect(await ids({ level: 2 })).toEqual(["n2"]);
+    expect(await ids({ level: "warn" })).toEqual(["n2"]);
+    expect(await ids({ level: "warning" })).toEqual(["n2"]);
+    expect(await ids({ level: "info" })).toEqual(["n1", "n3"]);
+    expect(await ids({ level: "debug" })).toEqual(["n1", "n3"]);
+    expect(await ids({ flow: "tab_1", level: "info" })).toEqual(["n1", "n3"]);
   });
 
   it("filters by absolute ISO timestamp and relative duration", async () => {
@@ -312,26 +318,16 @@ describe("get_debug filtering", () => {
 describe("get_status", () => {
   it("returns the latest status per node sorted by id, with optional flow filter", async () => {
     const { client: fake, push } = makeClient();
-    push(
-      "status",
-      "status/n1",
-      { id: "n1", z: "tab_1", status: { text: "connecting", fill: "yellow", shape: "ring" } },
-      1_000,
-    );
-    push(
-      "status",
-      "status/n2",
-      { id: "n2", z: "tab_2", status: { text: "idle", fill: "grey", shape: "dot" } },
-      1_500,
-    );
-    push(
-      "status",
-      "status/n1",
-      { id: "n1", z: "tab_1", status: { text: "connected", fill: "green", shape: "dot" } },
-      2_000,
-    );
-    push("status", "status/bad", { id: 42, status: { text: "ignored" } }, 2_100);
-    const client = await connectComms(fake);
+    push("status", "status/n1", { text: "connecting", fill: "yellow", shape: "ring" }, 1_000);
+    push("status", "status/n2", { text: "idle", fill: "grey", shape: "dot" }, 1_500);
+    push("status", "status/n1", { text: "connected", fill: "green", shape: "dot" }, 2_000);
+    push("status", "status/n3", { text: "gone" }, 2_100);
+    push("status", "status/n3", {}, 2_200); // Node-RED clears a status with an empty one
+    const flows = [
+      { id: "n1", type: "inject", z: "tab_1" },
+      { id: "n2", type: "inject", z: "tab_2" },
+    ];
+    const client = await connectComms(fake, { nodeRed: { getFlows: async () => ({ rev: "r1", flows }) } });
 
     const all = await callTool(client, "get_status");
     expect(all.isError).toBe(false);
@@ -340,7 +336,6 @@ describe("get_status", () => {
     expect(statuses.map((entry) => entry.id)).toEqual(["n1", "n2"]);
     expect(statuses[0]).toMatchObject({
       id: "n1",
-      flow: "tab_1",
       status: { text: "connected", fill: "green", shape: "dot" },
       timestamp: new Date(2_000).toISOString(),
     });
@@ -367,14 +362,28 @@ describe("get_status", () => {
     expect(result.json).toMatchObject({ connected: true, count: 0, statuses: [] });
   });
 
+  it("keeps a quiet node's status when a busy node fills the buffer", async () => {
+    const { client: fake, push } = makeClient({ buffer: new CommsRingBuffer({ maxEntriesPerCategory: 5 }) });
+    push("status", "status/quiet", { text: "connected" }, 1);
+    for (let i = 0; i < 20; i++) push("status", "status/busy", { text: String(i) }, 2 + i);
+    const client = await connectComms(fake);
+    const { json } = await callTool(client, "get_status");
+    expect(json.statuses).toMatchObject([
+      { id: "busy", status: { text: "19" } },
+      { id: "quiet", status: { text: "connected" } },
+    ]);
+  });
+
+  it("reports frames it could not read", async () => {
+    const { client: fake } = makeClient({ malformedFrames: 3 });
+    const client = await connectComms(fake);
+    for (const tool of ["get_status", "get_debug"])
+      expect((await callTool(client, tool)).json.malformed_frames).toBe(3);
+  });
+
   it("redacts URL credentials inside status objects", async () => {
     const { client: fake, push } = makeClient();
-    push(
-      "status",
-      "status/n1",
-      { id: "n1", z: "tab_1", status: { text: "call https://u:stpass@h/x?key=ST-TOKEN", fill: "green" } },
-      1_000,
-    );
+    push("status", "status/n1", { text: "call https://u:stpass@h/x?key=ST-TOKEN", fill: "green" }, 1_000);
     const client = await connectComms(fake);
     const result = await callTool(client, "get_status");
     expect(result.isError).toBe(false);
