@@ -92,7 +92,7 @@ export class SnapshotStore {
     const repoPath = options.repoPath ?? snapshotRepoPathFromEnv();
     if (!repoPath) {
       throw invalidConfig(
-        "snapshot store not configured: SNAPSHOT_REPO_PATH is unset (point it at a local clone of node-red-flows)",
+        "snapshot store not configured: SNAPSHOT_REPO_PATH is unset (point it at a local git repository)",
       );
     }
     this.repoPath = repoPath;

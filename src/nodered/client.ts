@@ -28,7 +28,7 @@ export interface NodeRedClientOptions {
   token: string;
   /** Per-request timeout in ms; defaults to DEFAULT_REQUEST_TIMEOUT_MS. */
   timeoutMs?: number;
-  /** Timeout for module installs (slow Longhorn I/O); defaults to DEFAULT_INSTALL_TIMEOUT_MS. */
+  /** Timeout for module installs (slow on network storage); defaults to DEFAULT_INSTALL_TIMEOUT_MS. */
   installTimeoutMs?: number;
 }
 

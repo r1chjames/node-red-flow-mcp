@@ -91,7 +91,7 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
   readTool(
     registrar,
     "get_logs",
-    'Query Loki logs with a LogQL selector (defaults {namespace="smart-home", app="node-red"}). since accepts a duration like 5m, 1h, 1d (default 15m), an ISO-8601 timestamp, or epoch ms/seconds. Optional grep filters the fetched window of the newest limit lines (default 200, max 1000) by case-insensitive literal substring. Returns lines oldest-first.',
+    'Query Loki logs with a LogQL selector (app label from LOKI_APP, default "node-red"; namespace label only when LOKI_NAMESPACE is set). since accepts a duration like 5m, 1h, 1d (default 15m), an ISO-8601 timestamp, or epoch ms/seconds. Optional grep filters the fetched window of the newest limit lines (default 200, max 1000) by case-insensitive literal substring. Returns lines oldest-first.',
     {
       since: z
         .string()
@@ -118,9 +118,11 @@ export function registerLogsTools(registrar: ToolRegistrar, _context: ServerCont
         const baseUrl = process.env.LOKI_URL?.trim();
         if (!baseUrl) throw new Error("Loki not configured: LOKI_URL is unset");
         const token = process.env.LOKI_TOKEN?.trim();
-        const ns = process.env.LOKI_NAMESPACE?.trim() || "smart-home";
+        const ns = process.env.LOKI_NAMESPACE?.trim();
         const app = process.env.LOKI_APP?.trim() || "node-red";
-        const selector = `{namespace=${JSON.stringify(ns)}, app=${JSON.stringify(app)}}`;
+        const selector = ns
+          ? `{namespace=${JSON.stringify(ns)}, app=${JSON.stringify(app)}}`
+          : `{app=${JSON.stringify(app)}}`;
 
         const nowMs = Date.now();
         const startMs = parseSince(args.since ?? DEFAULT_SINCE, nowMs);

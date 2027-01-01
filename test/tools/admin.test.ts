@@ -827,7 +827,7 @@ describe("install_module", () => {
 });
 
 describe("set_runtime_state", () => {
-  it("forwards start and stop to POST /flows/state and includes the restart/Longhorn warning", async () => {
+  it("forwards start and stop to POST /flows/state and includes the restart warning", async () => {
     const state = freshState();
     const { client } = await connect({ state });
 
@@ -839,8 +839,8 @@ describe("set_runtime_state", () => {
       approval: { backend: "none", status: "approved" },
     });
     expect(String(stopped.json.warning)).toMatch(/entire Node-RED flow runtime/i);
-    expect(String(stopped.json.warning)).toMatch(/Longhorn/i);
-    expect(String(stopped.json.warning)).toMatch(/600s/);
+    expect(String(stopped.json.warning)).toMatch(/slow or network storage/i);
+    expect(String(stopped.json.warning)).toMatch(/several minutes/);
 
     const started = await callTool(client, "set_runtime_state", { state: "start" });
     expect(started.isError).toBe(false);

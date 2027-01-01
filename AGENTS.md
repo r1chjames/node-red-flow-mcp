@@ -9,7 +9,7 @@ Read `SPEC.md` before designing anything. It holds the six-stage loop, the tool 
 and tiers, the 14 error codes and the nine safety invariants, and those invariants are
 the product: a change that breaks one is wrong, however well it works.
 
-## Branch Flow (enforced by convention — branch protection is not active)
+## Branch Flow
 
 ```
 feat/issue-NNN-description  ──PR──▶  main
@@ -17,14 +17,13 @@ feat/issue-NNN-description  ──PR──▶  main
 ```
 
 - Work on `feat/issue-NNN-description` or `fix/issue-NNN-description`.
-- **Branch protection is not enforced on this repository.** It is private on GitHub's
-  Free plan, where rulesets are not applied, so nothing technically blocks a direct
-  push or a red merge. The rules below hold by convention, and breaking them is never
-  acceptable.
+- This repository is **public**. Everything in a commit, issue, pull request or comment is
+  visible to anyone: no hostnames, tokens, flow names or device names from a real install.
+- A ruleset on `main` blocks deletion and force-pushes.
 - Open PRs targeting **`main`**. Never push directly to `main` — all changes land via
   pull request.
-- Merge your own PR when the gate below is green. No review is required; Rich may still
-  review if a checkpoint is wanted.
+- Merge your own PR when the gate below is green. No review is required; the
+  maintainer may still review.
 - Never force-push a branch anyone else may have based work on.
 
 ### One session, one worktree, one branch
@@ -34,8 +33,7 @@ same checkout path. Sharing either a working tree or a branch across sessions is
 minor untidiness: each session's `checkout`, `commit`, `reset` and `stash` silently
 moves the other's ground.
 
-- Create a worktree per session — Paseo's `create_workspace`, branched off
-  `origin/main`, with the branch name above — and do every read, edit, check and commit
+- Create a worktree per session, branched off `origin/main` with the branch name above, and do every read, edit, check and commit
   inside it.
 - Read this file from the worktree or from `origin/main`, not from a shared checkout: a
   stale copy sends sessions down a path that no longer applies.
@@ -52,14 +50,13 @@ moves the other's ground.
 ## Scope & Access
 
 - **GitHub (this repo)**: full access — branches, PRs, issues.
-- **No Docker in the dev pod.** The Paseo pod has no Docker daemon. `npm test` (vitest
+- **No Docker in unit tests.** `npm test` (vitest
   unit + mock tests) must pass locally with zero Docker dependency. Real
   `nodered/node-red:5.0.10-debian` container tests live in `test-integration/` and are
   CI-only in `integration.yml` (#14); never add them to `npm test` or `ci.yml`.
 - **Secrets**: never commit the Node-RED admin token, per-client bearer tokens, a git
   credential, a Loki token or any chart value. Never copy anything from
-  `kubernetes-helm-charts` `values.yaml` or a cluster Secret into code, issues, PRs or
-  tests. Never echo a secret into logs.
+  a real deployment or cluster Secret into code, issues, PRs or tests. Never echo a secret into logs.
 - **Custody, not prompts.** The Node-RED admin token is mounted into this sidecar only;
   MCP clients hold per-client bearer tokens mapped to a tier (`read` default, `stage`,
   `deploy`, `admin`). Agents never hold the admin token.
@@ -76,12 +73,12 @@ moves the other's ground.
 3. **Credential-preservation invariant.** Update config nodes in place; never
    delete-and-recreate or send empty/null credential objects.
 4. **Snapshot before every deploy.** Commit the pre-deploy `flows.json` to the
-   `node-red-flows` git repo with caller, note, diff summary and approval ID.
+   snapshot git repo with caller, note, diff summary and approval ID.
 5. **Minimal deploy scope.** Default `Node-RED-Deployment-Type: nodes`.
 6. **Health check after deploy.** Watch `/comms` for post-deploy errors and offer
    one-call rollback.
 7. **New tabs deploy disabled.** `add_tab` sets `d: true` by default.
-8. **Protected flows.** Allowlisted tabs (heating, hot water) require explicit approval
+8. **Protected flows.** Allowlisted tabs (for example heating or hot water) require explicit approval
    for every change, even comment-only, and block unapproved `trigger_inject`.
 9. **Audit trail.** Append-only JSONL per tool call: caller, tier, args hash, outcome.
    Never log secrets or raw credential arguments.

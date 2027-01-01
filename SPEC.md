@@ -5,10 +5,6 @@ sidecar beside `nodered/node-red:5.0.10-debian`, talks to the Node-RED Admin API
 `/comms`, and turns a plain-English flow requirement into a validated, auto-laid-out,
 diffable and reversible change instead of a hand edit of `/data/flows.json`.
 
-Upstream design note (read-only reference, not vendored):
-`obsidian-code` → `Notes/Personal/Projects/Node-RED MCP.md` (`r1chjames/obsidian-code`,
-`main`). This file is the working distillation; the vault note stays the narrative source.
-
 ## What it is not (v1 out of scope)
 
 - Not a web portal or dashboard. MCP tools over Streamable HTTP + stdio are the surface.
@@ -31,14 +27,14 @@ Upstream design note (read-only reference, not vendored):
 | Deploy gate          | **v1 deploys are NOT gated by Chit human approval.** The bearer token's `deploy` tier authorises the deploy. Chit ships later as an optional approval backend; the async `draft_deploy` / `await_deploy` contract stays so it can be slotted in |
 | Node-RED admin token | Mounted into `node-red-flow-mcp` only; agents never hold it                                                                                                                                                                                     |
 | Palette schemas      | Fetched from the Admin API over HTTP (`GET /nodes`) only. No `/data/node_modules` volume mount                                                                                                                                                  |
-| State                | Drafts in memory with TTL; pre-deploy snapshots committed to the `node-red-flows` git repo                                                                                                                                                      |
+| State                | Drafts in memory with TTL; pre-deploy snapshots committed to the snapshot git repo                                                                                                                                                              |
 | Tests                | vitest unit + mock tests run with **zero Docker**; real `nodered/node-red` container tests are CI-only (`integration.yml`, #14)                                                                                                                 |
 
 ```text
-Claude Code / Hermes / Pi (Paseo)
+Claude Code or any other MCP client
         │  MCP (Streamable HTTP, per-client bearer token -> tier)
         ▼
-┌───────────────── node-red pod (smart-home) ─────────┐
+┌───────────── pod or Compose project ────────────────┐
 │  ┌──────────────────────────────┐  localhost:1880   │
 │  │ node-red-flow-mcp sidecar    │──────────────────▶│
 │  │  • tool layer & schema cache │   Admin API v2    │
@@ -50,7 +46,7 @@ Claude Code / Hermes / Pi (Paseo)
 │  └──────────┬───────────────────┘                   │
 │   Secret: Node-RED admin token (mounted HERE only)  │
 └─────────────┼───────────────────────────────────────┘
-              ├──▶ git repo: node-red-flows (pre-deploy snapshot log)
+              ├──▶ snapshot git repo (pre-deploy snapshot log)
               └──▶ Loki (pod logs for get_logs)
 ```
 
@@ -138,7 +134,7 @@ Traps the implementation must design around:
   `outputs`; compute effective outputs before checking wire port bounds.
 - **Subflow definition vs instance**: editing a definition changes every
   `subflow:<id>` instance; list all referencing tabs in `blast_radius`.
-- **Longhorn `/data` cold-start latency**: prefer `nodes` partial deploys; never design
+- **Slow `/data` storage and cold starts**: prefer `nodes` partial deploys; never design
   routine flow edits that restart the Node-RED pod.
 
 ## MCP tool specification
@@ -177,7 +173,7 @@ and are returned as written.
 | `get_status`     | `read`  | `flow?`                              | Latest node status badges                                                                |
 | `watch`          | `read`  | `node_ids[]`, `seconds` (max 60)     | Temporarily enables target debug nodes, captures `/comms` events, restores prior state   |
 | `trigger_inject` | `stage` | `id`, `payload?`                     | Fires `/inject/:id`, returns captured events; refused on protected flows unless approved |
-| `get_logs`       | `read`  | `since`, `grep?`                     | LogQL query to Loki for `{namespace="smart-home", app="node-red"}`                       |
+| `get_logs`       | `read`  | `since`, `grep?`                     | LogQL query to Loki for `{app="node-red"}`, plus `namespace` when set                    |
 | `trace_message`  | `read`  | `msg_id` or `node_id`, `seconds`     | Phase 4 only: hop-by-hop trace via the optional probe plugin                             |
 
 ### Draft Authoring (staged)
@@ -212,11 +208,11 @@ and admin approval requests are persisted beside deploy state so a later call wi
 
 ### Admin
 
-| Tool                | Tier    | Key inputs                                | Returns / behaviour                                                                                                                                                                  |
-| ------------------- | ------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `install_module`    | `admin` | `module`, `version?`, `request_id?`       | `POST /nodes`; invalidates schema cache on completion (waits for slow Longhorn I/O). Returns `{status:"pending", request_id, approval}` at the timeout and resumes with `request_id` |
-| `remove_module`     | `admin` | `module`, `request_id?`                   | Removes a module only when zero active nodes use its types; invalidates the schema cache; resumable the same way                                                                     |
-| `set_runtime_state` | `admin` | `state` (`start` / `stop`), `request_id?` | Changes `/flows/state`; warns about full restart and Longhorn cold starts; resumable the same way                                                                                    |
+| Tool                | Tier    | Key inputs                                | Returns / behaviour                                                                                                                                                             |
+| ------------------- | ------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `install_module`    | `admin` | `module`, `version?`, `request_id?`       | `POST /nodes`; invalidates schema cache on completion (waits for slow storage). Returns `{status:"pending", request_id, approval}` at the timeout and resumes with `request_id` |
+| `remove_module`     | `admin` | `module`, `request_id?`                   | Removes a module only when zero active nodes use its types; invalidates the schema cache; resumable the same way                                                                |
+| `set_runtime_state` | `admin` | `state` (`start` / `stop`), `request_id?` | Changes `/flows/state`; warns about full restart and slow cold starts; resumable the same way                                                                                   |
 
 ### Prompts and resources
 
@@ -300,7 +296,7 @@ Warnings surface in preview and in the deploy request:
    never delete-and-recreate or pass blank credential objects that wipe
    `flows_cred.json`.
 4. **Snapshot before every deploy.** Commit the full `flows.json` to the
-   `node-red-flows` git repo with caller, note, diff summary and approval ID in the
+   snapshot git repo with caller, note, diff summary and approval ID in the
    commit message.
 5. **Minimal deploy scope.** Default to `Node-RED-Deployment-Type: nodes` unless the
    change requires `flows` or `full`.
@@ -308,7 +304,7 @@ Warnings surface in preview and in the deploy request:
    (default `30s`); if errors spike, raise `ERR_POST_DEPLOY_ERRORS` and offer `rollback`.
 7. **New tabs deploy disabled.** `add_tab` sets `d: true` by default; enabling a tab is
    a separate approved change.
-8. **Protected flows.** Explicit allowlist of tab IDs (heating, hot water) where every
+8. **Protected flows.** Explicit allowlist of tab IDs (for example heating or hot water) where every
    change — even comment-only — requires explicit approval and blocks unapproved
    `trigger_inject`.
 9. **Audit trail.** Append-only JSONL record of every tool call: caller identity, tier,
@@ -329,7 +325,7 @@ Warnings surface in preview and in the deploy request:
 | `ERR_CREDENTIAL_RISK`    | Patch would recreate a config node or clear `credentials`                | Update the existing node ID in place via `update_node`; omit untouched credential fields. |
 | `ERR_JS_SYNTAX`          | `acorn` parse error in a `function` node                                 | Fix the reported line/column in `func` / `initialize` / `finalize` and re-validate.       |
 | `ERR_JSONATA_SYNTAX`     | `jsonata` parse error in `change` / `switch`                             | Fix expression syntax at the reported position and re-validate.                           |
-| `ERR_PROTECTED_FLOW`     | Change touches a protected tab (heating, hot water)                      | Flag explicitly in `note`; approval is mandatory.                                         |
+| `ERR_PROTECTED_FLOW`     | Change touches a protected tab                                           | Flag explicitly in `note`; approval is mandatory.                                         |
 | `ERR_TIER_FORBIDDEN`     | Client token lacks the required tier                                     | Stop and report the required tier to the human.                                           |
 | `ERR_APPROVAL_DENIED`    | Human/approver denied or request expired                                 | Do not retry identically; address feedback or ask the human.                              |
 | `ERR_POST_DEPLOY_ERRORS` | Post-deploy `/comms` watch detected elevated errors on touched nodes     | Surface error payloads and offer `rollback(snapshot_id)` immediately.                     |
@@ -343,7 +339,7 @@ Warnings surface in preview and in the deploy request:
 - **Integration tests (vitest + real `nodered/node-red:5.0.10-debian`, CI-only in
   `integration.yml`, #14):** `rev`/`409` round-trip, credential preservation across
   update + deploy, `nodes` partial deploy, `/comms` capture, `trigger_inject`, git
-  snapshot + rollback. The Paseo dev pod has no Docker daemon, so these never run
+  snapshot + rollback. They need Docker, so they never run
   locally and `npm test` never depends on them.
 
 ## Delivery phases

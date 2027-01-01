@@ -89,7 +89,7 @@ const requestIdSchema = z
   .describe("resume a pending approval request returned by an earlier call, passing the same arguments");
 
 const RUNTIME_STATE_WARNING =
-  "set_runtime_state stops or starts the entire Node-RED flow runtime (all flows, not just one tab). On Longhorn-backed /data, cold-starting a stopped Node-RED pod can take up to 600s.";
+  "set_runtime_state stops or starts the entire Node-RED flow runtime (all flows, not just one tab). Starting again can take several minutes when /data is on slow or network storage.";
 
 function blockingNodeIds(nodes: Array<{ id: string; type: string }>, types: Set<string>): string[] {
   return nodes
@@ -318,7 +318,7 @@ export function registerAdminTools(
     registrar,
     "admin",
     "install_module",
-    'Install a Node-RED node module via POST /nodes (optional version) and invalidate the palette cache on success. Requires admin tier and approval. The call waits for npm install to finish: under Longhorn-backed /data this can take minutes, so no short timeout is applied. When approval is still pending at the timeout it returns {status:"pending", request_id, approval} with nothing installed; call again with the same arguments plus request_id to resume the same approval request.',
+    'Install a Node-RED node module via POST /nodes (optional version) and invalidate the palette cache on success. Requires admin tier and approval. The call waits for npm install to finish: on slow or network storage this can take minutes, so no short timeout is applied. When approval is still pending at the timeout it returns {status:"pending", request_id, approval} with nothing installed; call again with the same arguments plus request_id to resume the same approval request.',
     {
       module: moduleNameSchema.describe("npm package name to install"),
       version: versionSchema.optional().describe("optional npm version or range to install"),

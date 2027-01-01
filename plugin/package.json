@@ -2,6 +2,17 @@
   "name": "node-red-flow-mcp-probe",
   "version": "0.1.0",
   "description": "Read-only Node-RED runtime hook probe for node-red-flow-mcp.",
+  "license": "Apache-2.0",
+  "author": "Richard James",
+  "homepage": "https://github.com/r1chjames/node-red-flow-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/r1chjames/node-red-flow-mcp.git",
+    "directory": "plugin"
+  },
+  "bugs": {
+    "url": "https://github.com/r1chjames/node-red-flow-mcp/issues"
+  },
   "node-red": {
     "plugins": {
       "mcp-probe": "index.js"

@@ -19,7 +19,7 @@ const streamsFixture = {
     resultType: "streams",
     result: [
       {
-        stream: { namespace: "smart-home", app: "node-red", pod: "node-red-0" },
+        stream: { namespace: "automation", app: "node-red", pod: "node-red-0" },
         values: [
           ["1700000002000000000", "tank cold"],
           ["1700000001000000000", "pump ok"],
@@ -148,7 +148,7 @@ describe("get_logs query parameters", () => {
     expect(first?.method).toBe("GET");
     const url = queryOf(first?.path ?? "");
     expect(url.pathname).toBe("/loki/api/v1/query_range");
-    expect(url.searchParams.get("query")).toBe('{namespace="smart-home", app="node-red"}');
+    expect(url.searchParams.get("query")).toBe('{app="node-red"}');
     expect(url.searchParams.get("limit")).toBe("200");
     expect(url.searchParams.get("direction")).toBe("backward");
     const start = url.searchParams.get("start") ?? "";
@@ -171,7 +171,7 @@ describe("get_logs query parameters", () => {
         resultType: "streams",
         result: [
           {
-            stream: { namespace: "smart-home", app: "node-red" },
+            stream: { namespace: "automation", app: "node-red" },
             values: [
               ["1700000003000000000", "c"],
               ["1700000001000000000", "a"],
@@ -268,7 +268,7 @@ describe("get_logs grep", () => {
         resultType: "streams",
         result: [
           {
-            stream: { namespace: "smart-home", app: "node-red" },
+            stream: { namespace: "automation", app: "node-red" },
             values: [
               ["1700000003000000000", "PUMP stopped"],
               ["1700000002000000000", "ERROR: tank cold"],
@@ -410,7 +410,7 @@ describe("get_logs configuration and errors", () => {
           resultType: "streams",
           result: [
             {
-              stream: { namespace: "smart-home", app: "node-red" },
+              stream: { namespace: "automation", app: "node-red" },
               values: [["999999999999999999999999", "huge"]],
             },
           ],
@@ -462,8 +462,6 @@ describe("get_logs selector escaping", () => {
     const fallback = await callTool(client, "get_logs");
     expect(fallback.isError).toBe(false);
     const fallbackUrl = queryOf(mock?.requests[1]?.path ?? "");
-    expect(fallbackUrl.searchParams.get("query")).toBe(
-      `{namespace="smart-home", app=${JSON.stringify(app)}}`,
-    );
+    expect(fallbackUrl.searchParams.get("query")).toBe(`{app=${JSON.stringify(app)}}`);
   });
 });
