@@ -37,3 +37,8 @@ export function isConfigNode(node: NodeRedNode, schema?: NodeSchemaLike): boolea
   if (schema !== undefined) return schema.category === "config" || KNOWN_CONFIG_TYPES.has(node.type);
   return typeof node.z !== "string" || node.z === "";
 }
+
+/** Node-RED writes a list of references as `type[]`, for example the `links` of link nodes. */
+export function referencedType(configType: string): string {
+  return configType.endsWith("[]") ? configType.slice(0, -2) : configType;
+}

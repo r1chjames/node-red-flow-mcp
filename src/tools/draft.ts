@@ -9,6 +9,7 @@ import {
 import { draftPatch, type PatchOp, type PatchSchemaSource } from "../draft/patch.js";
 import { draftRebase } from "../draft/rebase.js";
 import { draftBegin, draftDiscard, type FlowSource } from "../draft/session.js";
+import { errorMessage } from "../deploy/health.js";
 import { getSharedDraftStore, type DraftStore } from "../draft/store.js";
 import { draftMetadata, type Draft, type DraftOpRecord } from "../draft/types.js";
 import { McpError } from "../errors.js";
@@ -16,7 +17,7 @@ import { layoutDraft } from "../layout/layout.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { PaletteCache, schemaMapForFlows, type PaletteSource } from "../palette/cache.js";
 import type { ServerContext, ToolRegistrar } from "../server.js";
-import type { NodeSchemaLike } from "../validate/types.js";
+import type { NodeSchemaLike, ValidationWarning } from "../validate/types.js";
 import { validateDraft } from "../validate/validate.js";
 import { clientFromEnv } from "./inspect.js";
 import { invoke, tool } from "./shared.js";
@@ -402,6 +403,8 @@ export function registerDraftTools(
     (args, context) =>
       invoke(async () => {
         const draft = getStore().get(args.draft_id, context.identity.client);
+        // A skipped check must be visible: without it the result looks complete but is not.
+        const skipped: ValidationWarning[] = [];
         let schemaMap: Map<string, NodeSchemaLike> | undefined;
         try {
           let source: PatchSchemaSource | undefined = options.schemas;
@@ -412,8 +415,11 @@ export function registerDraftTools(
             }
           }
           schemaMap = source === undefined ? undefined : await schemaMapForFlows(draft.flows, source);
-        } catch {
-          schemaMap = undefined;
+        } catch (error) {
+          skipped.push({
+            code: "palette_unavailable",
+            message: `Node types and their fields were not checked: ${errorMessage(error)}`,
+          });
         }
         let baseFlows: NodeRedNode[] | undefined;
         try {
@@ -422,9 +428,21 @@ export function registerDraftTools(
             // Strip credentials so blast-radius signatures match sanitized drafts;
             // credential-presence detection relies on palette schema credentials.
             baseFlows = stripCredentialValues(live.flows) as NodeRedNode[];
+          } else {
+            skipped.push({
+              code: "baseline_unavailable",
+              message:
+                "Live flows changed since this draft began, so errors may already exist there; run draft_rebase",
+              base_rev: draft.base_rev,
+              live_rev: live.rev,
+            });
           }
-        } catch {
-          // Live baseline is optional; validation still runs against the draft alone.
+        } catch (error) {
+          // The draft can still be checked on its own.
+          skipped.push({
+            code: "baseline_unavailable",
+            message: `Could not compare with the live flows, so errors may already exist there: ${errorMessage(error)}`,
+          });
         }
         const result = validateDraft(draft, {
           ...(schemaMap !== undefined ? { schemas: schemaMap } : {}),
@@ -436,6 +454,7 @@ export function registerDraftTools(
           draft_id: draft.draft_id,
           deployment_type: args.deployment_type ?? "nodes",
           ...result,
+          warnings: [...skipped, ...result.warnings],
         };
       }),
   );

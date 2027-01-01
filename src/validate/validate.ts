@@ -1,7 +1,7 @@
 import { parse } from "acorn";
 import type { ErrorCode } from "../errors.js";
 import type { NodeRedNode } from "../nodered/types.js";
-import { isConfigNode, isStructuralNode } from "../nodes.js";
+import { isConfigNode, isStructuralNode, referencedType } from "../nodes.js";
 import { findRedactedPlaceholder, REDACTED } from "../sensitive.js";
 import { computeBlastRadius, schemaLookup } from "./blast.js";
 import { checkJsonata } from "./jsonata.js";
@@ -796,16 +796,17 @@ function checkConfigRef(
       : Array.isArray(raw)
         ? raw.filter((v): v is string => typeof v === "string")
         : [];
+  const expected = referencedType(configType);
   for (const value of values) {
     if (value === "") continue;
     const target = byId.get(value);
-    if (!target || target.type !== configType) {
+    if (!target || target.type !== expected) {
       errors.push({
         code: "ERR_CONFIG_REF_MISSING",
-        message: `Field '${field}' references '${value}' but no ${configType} config node with that id exists`,
+        message: `Field '${field}' references '${value}' but no ${expected} node with that id exists`,
         node_id: node.id,
         field,
-        config_type: configType,
+        config_type: expected,
       });
     }
   }

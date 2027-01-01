@@ -1,5 +1,5 @@
 import { McpError } from "../errors.js";
-import { isConfigNode, isPlainRecord, isStructuralNode } from "../nodes.js";
+import { isConfigNode, isPlainRecord, isStructuralNode, referencedType } from "../nodes.js";
 import type { NodeRedNode } from "../nodered/types.js";
 import { tierAllows, type Tier } from "../tiers.js";
 import { nodeReferencesId } from "../references.js";
@@ -460,19 +460,20 @@ function registerNewFlowScope(state: WorkState, id: string): void {
 
 function assertConfigRef(state: WorkState, field: string, configType: string, value: unknown): void {
   const values = Array.isArray(value) ? value : [value];
+  const expected = referencedType(configType);
   for (const entry of values) {
     if (typeof entry !== "string" || entry === "") {
       throw new McpError("ERR_CONFIG_REF_MISSING", `config reference "${field}" must be a node id`, {
         field,
-        config_type: configType,
+        config_type: expected,
       });
     }
     const target = state.flows.find((node) => node.id === entry);
-    if (!target || target.type !== configType) {
+    if (!target || target.type !== expected) {
       throw new McpError(
         "ERR_CONFIG_REF_MISSING",
-        `config reference "${field}" points at missing or wrong-type node "${entry}" (expected ${configType})`,
-        { field, config_type: configType, id: entry },
+        `config reference "${field}" points at missing or wrong-type node "${entry}" (expected ${expected})`,
+        { field, config_type: expected, id: entry },
       );
     }
   }

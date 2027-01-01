@@ -45,7 +45,9 @@ export type WarningCode =
   | "hardware_tab_missing_catch"
   | "overlapping_coords"
   | "duplicate_mqtt_subscription"
-  | "pre_existing_error";
+  | "pre_existing_error"
+  | "baseline_unavailable"
+  | "palette_unavailable";
 
 export interface ValidationError {
   code: ErrorCode;
