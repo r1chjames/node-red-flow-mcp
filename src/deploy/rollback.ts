@@ -10,6 +10,8 @@ import { computeBlastRadius } from "../validate/blast.js";
 import type { DeployExecutorClient } from "./executor.js";
 import { MAX_ERROR_PAYLOADS, prepareCommsWatch, watchCommsHealth, type PreparedWatch } from "./health.js";
 import {
+  claimApprovalSettlement,
+  releaseApprovalSettlement,
   sharedPendingApprovalStore,
   ticketFromRecord,
   waitForApprovalDecision,
@@ -366,6 +368,42 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackO
     ticket = initial;
   }
 
+  if (!claimApprovalSettlement(pending.request_id)) {
+    throw new McpError(
+      "ERR_SCHEMA_VALIDATION",
+      `rollback approval request ${pending.request_id} is already being settled`,
+      { request_id: pending.request_id },
+    );
+  }
+  try {
+    return await settleRollback(options, pending, ticket, {
+      pendingStore,
+      now,
+      sleep,
+      pollIntervalMs,
+      timeoutMs,
+    });
+  } finally {
+    releaseApprovalSettlement(pending.request_id);
+  }
+}
+
+async function settleRollback(
+  options: RollbackOptions,
+  pendingInput: PendingApprovalRecord,
+  ticket: ApprovalTicket,
+  env: {
+    pendingStore: PendingApprovalStore;
+    now: () => number;
+    sleep: (ms: number) => Promise<void>;
+    pollIntervalMs: number;
+    timeoutMs: number;
+  },
+): Promise<RollbackOutcome> {
+  const client = options.client;
+  const store = options.snapshotStore;
+  const { pendingStore, now, sleep, pollIntervalMs, timeoutMs } = env;
+  let pending = pendingInput;
   const outcome = await waitForApprovalDecision({
     backend: options.backend,
     request: pending.request,
@@ -428,6 +466,18 @@ export async function rollbackFlows(options: RollbackOptions): Promise<RollbackO
 
   const { warnings } = changesSinceDeploy(target.flows, current.flows);
   const diff = computeDraftDiff(stripCredentialValues(current.flows), restoreFlows, current.rev);
+  const currentHash = approvalBindingHash({
+    diff,
+    base_rev: plannedRev,
+    deployment_type: "flows",
+  });
+  if (currentHash !== pending.request.binding_hash) {
+    throw new McpError("ERR_STALE_REV", `live flows changed since rollback planning; no restore executed`, {
+      restored_snapshot_id: target.metadata.id,
+      expected_binding_hash: pending.request.binding_hash,
+      current_binding_hash: currentHash,
+    });
+  }
   const diffSummary = `${diff.totals.added} added, ${diff.totals.modified} modified, ${diff.totals.removed} removed`;
   const touched = touchedFromDiff(diff);
   const protectedTabsOf = (baseFlows: NodeRedNode[]): string[] =>

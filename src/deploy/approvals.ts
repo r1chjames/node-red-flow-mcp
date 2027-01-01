@@ -218,6 +218,19 @@ export class PendingApprovalStore {
   }
 }
 
+const settling = new Set<string>();
+
+/** Claims a pending request for settlement in this process; false if another call is already settling it. */
+export function claimApprovalSettlement(requestId: string): boolean {
+  if (settling.has(requestId)) return false;
+  settling.add(requestId);
+  return true;
+}
+
+export function releaseApprovalSettlement(requestId: string): void {
+  settling.delete(requestId);
+}
+
 let sharedStore: PendingApprovalStore | undefined;
 
 export function sharedPendingApprovalStore(): PendingApprovalStore {

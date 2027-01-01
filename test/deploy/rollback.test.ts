@@ -162,6 +162,36 @@ function makeMockClient(state: MockState, store: SnapshotStore): DeployExecutorC
   };
 }
 
+class PausedBackend implements ApprovalBackend {
+  readonly kind = "chit" as const;
+  requests = 0;
+  private gate?: Promise<void>;
+  private releaseGate?: () => void;
+
+  pause(): void {
+    this.gate = new Promise<void>((resolve) => {
+      this.releaseGate = resolve;
+    });
+  }
+
+  resume(): void {
+    this.releaseGate?.();
+  }
+
+  async requestApproval(): Promise<ApprovalTicket> {
+    this.requests += 1;
+    return { status: "pending", chit_request_id: "chit-p" };
+  }
+
+  async pollApproval(): Promise<ApprovalTicket> {
+    if (this.gate) {
+      await this.gate;
+      return { status: "approved", chit_request_id: "chit-p" };
+    }
+    return { status: "pending", chit_request_id: "chit-p" };
+  }
+}
+
 function approvedRollback(outcome: RollbackOutcome): RollbackResult {
   if (!("snapshot_id" in outcome)) {
     throw new Error(`expected an approved rollback, got pending request ${outcome.request_id}`);
@@ -377,6 +407,48 @@ describe("rollbackFlows", () => {
     expect(approvedRollback(resumed).restored_snapshot_id).toBe(targetId);
     expect(backend.requests).toHaveLength(1);
     expect(state.postCalls).toBe(1);
+  });
+
+  it("refuses a second concurrent settlement of the same pending request", async () => {
+    commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const backend = new PausedBackend();
+    const options = baseOptions(state, { backend, approvalTimeoutMs: 200, pollIntervalMs: 10 });
+    const first = await rollbackFlowsOutcome(options);
+    if (!("status" in first)) throw new Error("expected pending rollback");
+
+    backend.pause();
+    const inFlight = rollbackFlowsOutcome({ ...options, requestId: first.request_id });
+    const duplicate = await rejectsWithCode(
+      rollbackFlowsOutcome({ ...options, requestId: first.request_id }),
+      "ERR_SCHEMA_VALIDATION",
+    );
+    expect(duplicate.message).toMatch(/already being settled/);
+    backend.resume();
+    const settled = await inFlight;
+    expect(approvedRollback(settled).restored_snapshot_id).toBe(first.restored_snapshot_id);
+    expect(state.postCalls).toBe(1);
+  });
+
+  it("refuses on resume when the live flows changed since planning even at the same rev", async () => {
+    commitDeploySnapshot();
+    const state: MockState = { live: { rev: "rev-1", flows: liveFlows() }, postCalls: 0, runtimeCalls: 0 };
+    const backend = new FakeApprovalBackend("pending");
+    const options = baseOptions(state, { backend, approvalTimeoutMs: 200, pollIntervalMs: 10 });
+    const first = await rollbackFlowsOutcome(options);
+    if (!("status" in first)) throw new Error("expected pending rollback");
+
+    state.live = {
+      rev: "rev-1",
+      flows: liveFlows().map((node) => (node.id === "n2" ? { ...node, name: "Edited In Place" } : node)),
+    };
+    backend.queue("approved");
+    const error = await rejectsWithCode(
+      rollbackFlowsOutcome({ ...options, requestId: first.request_id }),
+      "ERR_STALE_REV",
+    );
+    expect(error.message).toMatch(/changed since rollback planning/);
+    expect(state.postCalls).toBe(0);
   });
 
   it("sends the caller, diff summary, affected tabs and protected flag with the approval request", async () => {

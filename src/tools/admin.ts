@@ -3,6 +3,8 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { approvalBindingHash, canonicalJson } from "../chit/client.js";
 import {
+  claimApprovalSettlement,
+  releaseApprovalSettlement,
   sharedPendingApprovalStore,
   ticketFromRecord,
   waitForApprovalDecision,
@@ -173,6 +175,27 @@ export function registerAdminTools(
   const getPendingStore = (): PendingApprovalStore => options.pendingStore ?? sharedPendingApprovalStore();
 
   async function settleAdminAction(input: {
+    backend: ApprovalBackend;
+    pendingStore: PendingApprovalStore;
+    record: PendingApprovalRecord;
+    ticket: ApprovalTicket;
+    run: (record: PendingApprovalRecord) => Promise<Record<string, unknown>>;
+  }): Promise<Record<string, unknown>> {
+    if (!claimApprovalSettlement(input.record.request_id)) {
+      throw new McpError(
+        "ERR_SCHEMA_VALIDATION",
+        `${input.record.tool} approval request ${input.record.request_id} is already being settled`,
+        { tool: input.record.tool, request_id: input.record.request_id },
+      );
+    }
+    try {
+      return await settleAdminDecision(input);
+    } finally {
+      releaseApprovalSettlement(input.record.request_id);
+    }
+  }
+
+  async function settleAdminDecision(input: {
     backend: ApprovalBackend;
     pendingStore: PendingApprovalStore;
     record: PendingApprovalRecord;
@@ -371,7 +394,14 @@ export function registerAdminTools(
       invoke(async () => {
         const adminClient = getClient();
         const removeAfterApproval = async (record: PendingApprovalRecord) => {
-          const types = record.types ?? [];
+          if (record.types === undefined) {
+            throw new McpError(
+              "ERR_SCHEMA_VALIDATION",
+              `remove_module approval request ${record.request_id} has no recorded module types; start a new remove_module request`,
+              { tool: "remove_module", request_id: record.request_id },
+            );
+          }
+          const types = record.types;
           // Re-check after approval so nodes added during the wait cannot be orphaned.
           const current = await adminClient.getFlows();
           const blockingAfter = blockingNodeIds(current.flows, new Set(types));

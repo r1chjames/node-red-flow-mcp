@@ -109,6 +109,10 @@ export function evaluateAutoRollback(
         {
           request_id: result.request_id,
           restored_snapshot_id: result.restored_snapshot_id,
+          rollback: {
+            tool: "rollback",
+            args: { snapshot_id: result.restored_snapshot_id, request_id: result.request_id },
+          },
           ...(result.approval.chit_request_id !== undefined
             ? { chit_request_id: result.approval.chit_request_id }
             : {}),
