@@ -420,6 +420,16 @@ function applyUpdateFlow(
 }
 
 function applyRemoveFlow(state: WorkState, op: { id: unknown; force?: unknown }): void {
+  if (!tierAllows(state.callerTier, "admin")) {
+    throw new McpError(
+      "ERR_TIER_FORBIDDEN",
+      `remove_tab requires tier "admin"; caller tier is "${state.callerTier}"`,
+      {
+        required_tier: "admin",
+        caller_tier: state.callerTier,
+      },
+    );
+  }
   const id = resolveTarget(state, op.id, "remove_tab.id");
   const flow = state.flows.find((node) => node.id === id && isFlowDefinition(node));
   if (!flow) {

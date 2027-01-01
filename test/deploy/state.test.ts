@@ -262,6 +262,23 @@ describe("draftDeploy / awaitDeploy", () => {
     );
   });
 
+  it("requires the admin tier to remove flows", async () => {
+    const draftId = beginDraft([]);
+    const error = await expectMcpRejection(
+      draftDeploy({ draft_id: draftId, ownerClient: OWNER, note: "remove tab" }, makeDeps()),
+      "ERR_TIER_FORBIDDEN",
+    );
+    expect(error.message).toMatch(/tab1/);
+    expect(error.message).toMatch(/admin/);
+    expect(error.details).toMatchObject({ flow_ids: ["tab1"], required_tier: "admin" });
+
+    const deploy = await draftDeploy(
+      { draft_id: draftId, ownerClient: OWNER, callerTier: "admin", note: "remove tab" },
+      makeDeps(),
+    );
+    expect(deploy.status).toBe("pending");
+  });
+
   it("refuses protected flows with ERR_PROTECTED_FLOW when the chit backend is disabled", async () => {
     const draftId = beginDraft();
     const deps = makeDeps({ protectedFlows: () => new Set(["tab1"]) });

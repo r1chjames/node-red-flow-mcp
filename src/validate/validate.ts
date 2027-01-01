@@ -647,6 +647,17 @@ export function validateDraft(draft: DraftInput, options: ValidateOptions = {}):
         });
       }
     }
+
+    // Invariant 7: a tab new in this draft must deploy disabled; enabling it is a separate approved change.
+    for (const node of flows) {
+      if (node.type !== "tab" || baseIds.has(node.id) || node.d === true) continue;
+      errors.push({
+        code: "ERR_SCHEMA_VALIDATION",
+        message: `New tab '${node.id}' must deploy disabled (d: true); enabling a new tab is a separate approved change`,
+        node_id: node.id,
+        field: "d",
+      });
+    }
   }
 
   // Per-tab scopes for warnings.

@@ -30,6 +30,7 @@ import { McpError } from "../errors.js";
 import { schemaMapForFlows, type SchemaSourceLike } from "../palette/cache.js";
 import type { NodeSchemaLike } from "../validate/types.js";
 import { shutdown } from "../shutdown.js";
+import { tierAllows, type Tier } from "../tiers.js";
 import { validateDraft } from "../validate/validate.js";
 
 export type DeploymentType = "nodes" | "flows" | "full";
@@ -447,6 +448,7 @@ export interface DeployDeps {
 export interface DraftDeployInput {
   draft_id: string;
   ownerClient: string;
+  callerTier?: Tier;
   deployment_type?: DeploymentType;
   note: string;
 }
@@ -572,6 +574,22 @@ export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Pr
       "ERR_STALE_REV",
       `live rev ${live.rev} differs from draft base_rev ${draft.base_rev}; call draft_rebase first`,
       { draft_id: draft.draft_id, base_rev: draft.base_rev, live_rev: live.rev },
+    );
+  }
+  const removedFlows = live.flows.filter(
+    (node) => (node.type === "tab" || node.type === "subflow") && !draft.flows.some((d) => d.id === node.id),
+  );
+  if (removedFlows.length > 0 && !tierAllows(input.callerTier ?? draft.owner.tier, "admin")) {
+    const removedIds = removedFlows.map((node) => node.id);
+    throw new McpError(
+      "ERR_TIER_FORBIDDEN",
+      `draft ${draft.draft_id} removes flow(s) [${removedIds.join(", ")}]; deleting flows requires tier "admin"`,
+      {
+        draft_id: draft.draft_id,
+        required_tier: "admin",
+        caller_tier: input.callerTier ?? draft.owner.tier,
+        flow_ids: removedIds,
+      },
     );
   }
 

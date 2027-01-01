@@ -8,8 +8,9 @@ import { draftBegin, type FlowSource } from "../../src/draft/session.js";
 import { DraftStore } from "../../src/draft/store.js";
 import type { Draft, DraftOpRecord } from "../../src/draft/types.js";
 import type { FlowsResponse, NodeRedNode } from "../../src/nodered/types.js";
+import type { Tier } from "../../src/tiers.js";
 
-const OWNER = { client: "author", tier: "stage" as const };
+const OWNER = { client: "author", tier: "admin" as const };
 const SCHEMAS: PatchSchemaSource = {
   get: async (type) =>
     type === "debug"
@@ -51,13 +52,13 @@ async function begin(flowIds: string[] = ["tab_1"]): Promise<Draft> {
   return store.get(result.draft_id, OWNER.client);
 }
 
-async function patch(draft: Draft, ops: PatchOp[]): Promise<void> {
+async function patch(draft: Draft, ops: PatchOp[], tier: Tier = "stage"): Promise<void> {
   await draftPatch(
     { store },
     {
       draft_id: draft.draft_id,
       ownerClient: OWNER.client,
-      callerTier: "stage",
+      callerTier: tier,
       ops,
       schemas: SCHEMAS,
       now: () => now,
@@ -198,7 +199,7 @@ describe("draft_rebase", () => {
     };
     const draft = await begin(["tab_1", "tab_2"]);
     expect(draft.scope_flow_ids).toEqual(["tab_1", "tab_2"]);
-    await patch(draft, [{ op: "remove_tab", id: "tab_2", force: true }]);
+    await patch(draft, [{ op: "remove_tab", id: "tab_2", force: true }], "admin");
     expect(draft.flow_ids).toEqual(["tab_1"]);
     expect(draft.scope_flow_ids).toEqual(["tab_1", "tab_2"]);
 

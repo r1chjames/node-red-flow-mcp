@@ -172,6 +172,7 @@ export function registerDeployTools(
           {
             draft_id: args.draft_id,
             ownerClient: context.identity.client,
+            callerTier: context.identity.tier,
             deployment_type: args.deployment_type as DeploymentType | undefined,
             note: args.note,
           },
