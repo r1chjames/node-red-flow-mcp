@@ -45,6 +45,8 @@ const DEPLOY_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 export const PROTECTED_NOTE_FLAG = /\bprotected\b/i;
 const DEPLOY_STATUSES: readonly DeployStatus[] = ["pending", "executed", "failed", "denied", "expired"];
 const DEPLOYMENT_TYPES: readonly DeploymentType[] = ["nodes", "flows", "full"];
+/** Records persisted before `reload` was removed still load; nothing creates them again. */
+const LOADABLE_DEPLOYMENT_TYPES: readonly string[] = [...DEPLOYMENT_TYPES, "reload"];
 const DEPLOY_APPROVAL_MODES: readonly ApprovalBackendKind[] = ["none", "chit"];
 let tmpCounter = 0;
 
@@ -258,7 +260,12 @@ function isValidDeploy(value: unknown, expectedId: string): value is DeployState
   }
   if (typeof value.owner !== "string" || value.owner === "") return false;
   if (typeof value.draft_id !== "string" || typeof value.base_rev !== "string") return false;
-  if (!isValidDeploymentType(value.deployment_type)) return false;
+  if (
+    typeof value.deployment_type !== "string" ||
+    !LOADABLE_DEPLOYMENT_TYPES.includes(value.deployment_type)
+  ) {
+    return false;
+  }
   if (typeof value.binding_hash !== "string" || value.binding_hash === "") return false;
   if (
     typeof value.backend !== "string" ||
@@ -554,6 +561,11 @@ function settledResult(record: DeployState): AwaitDeployResult | undefined {
 export async function draftDeploy(input: DraftDeployInput, deps: DeployDeps): Promise<DraftDeployResult> {
   const draft = structuredClone(deps.draftStore.get(input.draft_id, input.ownerClient));
   const deploymentType = input.deployment_type ?? "nodes";
+  if (!isValidDeploymentType(deploymentType)) {
+    throw new McpError("ERR_SCHEMA_VALIDATION", `Unsupported deployment type "${String(deploymentType)}"`, {
+      draft_id: input.draft_id,
+    });
+  }
   const live = await deps.client.getFlows();
   if (live.rev !== draft.base_rev) {
     throw new McpError(
