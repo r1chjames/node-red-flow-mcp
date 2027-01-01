@@ -385,7 +385,7 @@ describe("NodeRedDeployExecutor", () => {
       runtimeCalls: 0,
     };
     const comms = new FakeComms();
-    comms.buffer.push("debug", "debug/n2", { id: "n2", level: 50, msg: "pre-existing error" }, 1);
+    comms.buffer.push("debug", "debug/n2", { id: "n2", level: 20, msg: "pre-existing error" }, 1);
     let now = 0;
     let slept = 0;
     const executor = new NodeRedDeployExecutor({
@@ -399,7 +399,7 @@ describe("NodeRedDeployExecutor", () => {
         now += ms;
         slept += 1;
         if (slept === 1) {
-          comms.buffer.push("debug", "debug/n2", { level: 40, msg: "boom" }, now);
+          comms.buffer.push("debug", "debug/n2", { level: 20, msg: "boom" }, now);
           comms.buffer.push("status", "status/n3", { text: "deployment failed" }, now);
         }
       },
@@ -431,7 +431,7 @@ describe("NodeRedDeployExecutor", () => {
     };
     const comms = new FakeComms();
     for (let i = 0; i < 500; i++) {
-      comms.buffer.push("debug", "debug/n2", { id: "n2", level: 50, msg: `old error ${i}` }, i);
+      comms.buffer.push("debug", "debug/n2", { id: "n2", level: 20, msg: `old error ${i}` }, i);
     }
     expect(comms.buffer.stats().categories.debug.entries).toBe(500);
     let now = 0;
@@ -447,7 +447,7 @@ describe("NodeRedDeployExecutor", () => {
         now += ms;
         if (!pushed) {
           pushed = true;
-          comms.buffer.push("debug", "debug/n2", { id: "n2", level: 40, msg: "new error" }, now);
+          comms.buffer.push("debug", "debug/n2", { id: "n2", level: 20, msg: "new error" }, now);
         }
       },
     });
@@ -469,7 +469,7 @@ describe("NodeRedDeployExecutor", () => {
       postCalls: 0,
       runtimeCalls: 0,
       onPostSuccess: () => {
-        comms.buffer.push("debug", "debug/n2", { id: "n2", level: 40, msg: "during post" }, 1);
+        comms.buffer.push("debug", "debug/n2", { id: "n2", level: 20, msg: "during post" }, 1);
       },
     };
     let now = 0;
@@ -512,9 +512,9 @@ describe("NodeRedDeployExecutor", () => {
       now: () => now,
       sleep: async (ms) => {
         now += ms;
-        comms.buffer.push("debug", "debug/n9", { id: "n9", level: 50, msg: "error" }, now);
+        comms.buffer.push("debug", "debug/n9", { id: "n9", level: 20, msg: "error" }, now);
         comms.buffer.push("status", "status/n9", { text: "failed" }, now);
-        comms.buffer.push("debug", "debug/n2", { id: "n2", level: 20, msg: "all good" }, now);
+        comms.buffer.push("debug", "debug/n2", { id: "n2", level: 40, msg: "all good" }, now);
         comms.buffer.push("status", "status/n2", { text: "ok" }, now);
         comms.buffer.push("debug", "debug/n3", { id: "n3", level: 30, msg: "starting" }, now);
       },
@@ -752,7 +752,7 @@ describe("NodeRedDeployExecutor auto-rollback wiring (issue #75)", () => {
         now += ms;
         slept += 1;
         if (slept === 1) {
-          comms.buffer.push("debug", "debug/n2", { level: 40, msg: "boom" }, now);
+          comms.buffer.push("debug", "debug/n2", { level: 20, msg: "boom" }, now);
         }
       },
     });
@@ -805,7 +805,7 @@ describe("NodeRedDeployExecutor auto-rollback wiring (issue #75)", () => {
         now += ms;
         slept += 1;
         if (slept === 1) {
-          comms.buffer.push("debug", "debug/n2", { level: 40, msg: "boom" }, now);
+          comms.buffer.push("debug", "debug/n2", { level: 20, msg: "boom" }, now);
         }
       },
     });

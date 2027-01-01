@@ -5,7 +5,8 @@ export const SENSITIVE_KEY =
 /** Placeholder returned in place of a redacted value. Never deploy a value containing it. */
 export const REDACTED = "[redacted]";
 
-const CREDENTIAL_URL = /([a-z][a-z0-9+.-]*:\/\/)([^/\s]*@)/gi;
+// Starts at `://`, not at the scheme: matching the scheme is quadratic on long unbroken text.
+const CREDENTIAL_URL = /(:\/\/)[^/\s]*@/g;
 const QUERY_PARAM = /([?&])([^=&\s#]+)=([^&\s#]*)/gi;
 const QUERY_SECRET_KEY = /^(sig|signature|jwt)$/i;
 
@@ -35,6 +36,24 @@ export function redactSecrets(value: unknown, key?: string): unknown {
     return copy;
   }
   return value;
+}
+
+const JSON_FIELD = /"((?:[^"\\]|\\.)*)"(\s*:\s*)("(?:[^"\\]|\\.)*(?:"|$)|[^,}\]\s]+)/g;
+
+/**
+ * Redacts text that may hold JSON. Node-RED sends debug objects as JSON text, where field
+ * names are invisible to redactSecrets. Text cut off mid-way no longer parses, so its
+ * sensitive fields are matched one by one instead.
+ */
+export function redactJsonText(text: string): string {
+  if (!/^\s*[[{]/.test(text)) return redactString(text);
+  try {
+    return JSON.stringify(redactSecrets(JSON.parse(text)));
+  } catch {
+    return redactString(text).replace(JSON_FIELD, (match, name: string, separator: string) =>
+      SENSITIVE_KEY.test(name) ? `"${name}"${separator}"${REDACTED}"` : match,
+    );
+  }
 }
 
 /** Returns the dotted path of the first string containing the placeholder, or undefined. */

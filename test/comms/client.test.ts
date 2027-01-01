@@ -124,6 +124,7 @@ describe("CommsClient against mock server", () => {
     try {
       server = await startMockCommsServer({ onMessage: () => {} });
       client = new CommsClient({
+        replayTimeoutMs: 0,
         url: server.url,
         token: "secret-token",
         backoff: { initialMs: 50, maxMs: 100, jitter: 0 },
@@ -178,6 +179,7 @@ describe("CommsClient against mock server", () => {
     try {
       server = await startMockCommsServer({ onMessage: () => {} });
       client = new CommsClient({
+        replayTimeoutMs: 0,
         url: server.url,
         token: "tok",
         backoff: { initialMs: 10, maxMs: 20, jitter: 0 },
@@ -210,7 +212,12 @@ describe("CommsClient against mock server", () => {
 describe("CommsClient with fake socket", () => {
   it("sends no auth frame when no token is configured", () => {
     const factory = new FakeFactory();
-    const client = new CommsClient({ url: "ws://test/comms", wsFactory: factory.create, logger: noopLogger });
+    const client = new CommsClient({
+      replayTimeoutMs: 0,
+      url: "ws://test/comms",
+      wsFactory: factory.create,
+      logger: noopLogger,
+    });
     try {
       client.start();
       const socket = factory.sockets[0];
@@ -228,7 +235,12 @@ describe("CommsClient with fake socket", () => {
 
   it("counts malformed frames and accepts binary frames", async () => {
     const factory = new FakeFactory();
-    const client = new CommsClient({ url: "ws://test/comms", wsFactory: factory.create, logger: noopLogger });
+    const client = new CommsClient({
+      replayTimeoutMs: 0,
+      url: "ws://test/comms",
+      wsFactory: factory.create,
+      logger: noopLogger,
+    });
     try {
       client.start();
       const socket = factory.sockets[0];
@@ -240,7 +252,7 @@ describe("CommsClient with fake socket", () => {
       socket.emitMessage(new TextEncoder().encode(JSON.stringify({ topic: "debug/ok", data: { id: "ok" } })));
       await flush();
 
-      expect(client.malformedFrames).toBe(4);
+      expect(client.malformedFrames).toBe(5); // the array holds two bad events
       expect(client.buffer.stats().entries).toBe(1);
       expect(client.buffer.snapshot("debug").map((e) => e.topic)).toEqual(["debug/ok"]);
     } finally {
@@ -252,6 +264,7 @@ describe("CommsClient with fake socket", () => {
     const factory = new FakeFactory();
     const clock = new FakeClock();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       token: "secret",
       wsFactory: factory.create,
@@ -294,6 +307,7 @@ describe("CommsClient with fake socket", () => {
     const factory = new FakeFactory();
     const clock = new FakeClock();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       token: "secret",
       wsFactory: factory.create,
@@ -332,6 +346,7 @@ describe("CommsClient with fake socket", () => {
       const factory = new FakeFactory();
       const clock = new FakeClock();
       const client = new CommsClient({
+        replayTimeoutMs: 0,
         url: "ws://test/comms",
         token: "bad",
         wsFactory: factory.create,
@@ -362,6 +377,7 @@ describe("CommsClient with fake socket", () => {
     const factory = new FakeFactory();
     const clock = new FakeClock();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       wsFactory: factory.create,
       clock,
@@ -431,6 +447,7 @@ describe("CommsClient with fake socket", () => {
     const clock = new FakeClock();
     const logs: string[] = [];
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       token: "bad",
       wsFactory: factory.create,
@@ -471,6 +488,7 @@ describe("CommsClient with fake socket", () => {
       const factory = new FakeFactory();
       const clock = new FakeClock();
       const client = new CommsClient({
+        replayTimeoutMs: 0,
         url: "ws://test/comms",
         wsFactory: factory.create,
         clock,
@@ -497,6 +515,7 @@ describe("CommsClient with fake socket", () => {
     const factory = new FakeFactory();
     const clock = new FakeClock();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       wsFactory: factory.create,
       clock,
@@ -526,6 +545,7 @@ describe("CommsClient with fake socket", () => {
     const factory = new FakeFactory();
     const clock = new FakeClock();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       token: "tok",
       wsFactory: factory.create,
@@ -551,6 +571,7 @@ describe("CommsClient with fake socket", () => {
     const factory = new FakeFactory();
     const clock = new FakeClock();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       wsFactory: factory.create,
       clock,
@@ -573,6 +594,7 @@ describe("CommsClient with fake socket", () => {
     const factory2 = new FakeFactory();
     const clock2 = new FakeClock();
     const client2 = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       wsFactory: factory2.create,
       clock: clock2,
@@ -596,6 +618,7 @@ describe("CommsClient with fake socket", () => {
   it("keeps the buffer bounded under a 10k frame flood", async () => {
     const factory = new FakeFactory();
     const client = new CommsClient({
+      replayTimeoutMs: 0,
       url: "ws://test/comms",
       wsFactory: factory.create,
       bufferOptions: { maxEntriesPerCategory: 50, maxTotalBytes: 20_000 },
@@ -626,6 +649,121 @@ describe("CommsClient with fake socket", () => {
     } finally {
       client.stop();
     }
+  });
+});
+
+// Frames as Node-RED 5.0.10 sends them: batched in arrays, node id of a status only in its topic.
+describe("CommsClient with real Node-RED frames", () => {
+  const status = (id: string, text: string): object => ({
+    topic: `status/${id}`,
+    data: { text, fill: "green", shape: "dot" },
+  });
+  const deployed = { topic: "notification/runtime-deploy", data: { revision: "r1" } };
+
+  function connect(): {
+    client: CommsClient;
+    clock: FakeClock;
+    factory: FakeFactory;
+    open: () => FakeSocket;
+  } {
+    const factory = new FakeFactory();
+    const clock = new FakeClock();
+    const client = new CommsClient({
+      url: "ws://test/comms",
+      token: "secret",
+      wsFactory: factory.create,
+      clock,
+      backoff: { initialMs: 10, jitter: 0 },
+      logger: noopLogger,
+    });
+    client.start();
+    const open = (): FakeSocket => {
+      const socket = factory.sockets.at(-1)!;
+      socket.emitOpen();
+      socket.emitMessage(JSON.stringify({ auth: "ok" }));
+      return socket;
+    };
+    return { client, clock, factory, open };
+  }
+
+  it("reads batches and ignores heartbeats", () => {
+    const { client, open } = connect();
+    const socket = open();
+    socket.emitMessage(
+      JSON.stringify([
+        status("n1", "connected"),
+        deployed,
+        { topic: "debug", data: { level: 20, id: "n2", type: "function", msg: "boom", z: "t1" } },
+        { topic: "hb", data: 1798833374398 },
+      ]),
+    );
+    expect(client.malformedFrames).toBe(0);
+    expect(client.buffer.snapshot().map((event) => event.topic)).toEqual([
+      "status/n1",
+      "notification/runtime-deploy",
+      "debug",
+    ]);
+    client.stop();
+  });
+
+  it("is connected only after the status replay, or after a timeout when nothing marks its end", () => {
+    const first = connect();
+    const socket = first.open();
+    socket.emitMessage(JSON.stringify([status("n1", "connection failed")]));
+    expect(first.client.state).toBe("connecting");
+    socket.emitMessage(JSON.stringify([status("n2", "ok"), deployed]));
+    expect(first.client.state).toBe("connected");
+    expect(first.clock.timers).toHaveLength(0);
+    first.client.stop();
+
+    const second = connect();
+    second.open();
+    second.clock.advance(499);
+    expect(second.client.state).toBe("connecting");
+    second.clock.advance(1);
+    expect(second.client.state).toBe("connected");
+    second.client.stop();
+  });
+
+  it("does not subscribe before a slow auth answer, which Node-RED would reject", () => {
+    const { client, clock, factory } = connect();
+    factory.sockets[0].emitOpen();
+    clock.advance(3_000);
+    expect(factory.sockets[0].sent).toHaveLength(1);
+    client.stop();
+  });
+
+  it("after a reconnect reports only changed statuses as new and forgets vanished ones", () => {
+    const { client, clock, factory, open } = connect();
+    open().emitMessage(
+      JSON.stringify([status("same", "failed"), status("changed", "ok"), status("gone", "ok"), deployed]),
+    );
+    const cursor = client.buffer.nextSeq();
+    factory.sockets[0].emitClose(1006, "");
+    clock.advance(10);
+    open().emitMessage(JSON.stringify([status("same", "failed"), status("changed", "failed"), deployed]));
+
+    expect(client.state).toBe("connected");
+    const fresh = client.buffer.snapshotSince(cursor).filter((event) => event.category === "status");
+    expect(fresh.map((event) => event.topic)).toEqual(["status/changed"]);
+    expect(client.buffer.currentStatuses().map((event) => event.topic)).toEqual([
+      "status/changed",
+      "status/same",
+    ]);
+
+    // Outside a replay, the same status again is a new event.
+    factory.sockets[1].emitMessage(JSON.stringify([status("same", "failed")]));
+    expect(client.buffer.snapshotSince(cursor).at(-1)?.topic).toBe("status/same");
+    client.stop();
+  });
+
+  it("redacts secrets in debug objects, which arrive as JSON text", () => {
+    const { client, open } = connect();
+    const msg = JSON.stringify({ password: "DBG-PW", url: "https://u:DBG-PW@h/x", note: "keep" });
+    open().emitMessage(JSON.stringify([{ topic: "debug", data: { id: "n1", msg, format: "Object" } }]));
+    const [event] = client.buffer.snapshot("debug");
+    expect(event.data.msg).toBe('{"password":"[redacted]","url":"https://[redacted]@h/x","note":"keep"}');
+    client.stop();
   });
 });
 
