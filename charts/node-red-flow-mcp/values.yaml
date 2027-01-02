@@ -1,0 +1,128 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/r1chjames/node-red-flow-mcp
+  pullPolicy: IfNotPresent
+  # Overrides the image tag whose default is the chart appVersion.
+  tag: ""
+
+imagePullSecrets: []
+nameOverride: ""
+fullnameOverride: ""
+
+serviceAccount:
+  create: true
+  automount: false
+  annotations: {}
+  name: ""
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  fsGroupChangePolicy: OnRootMismatch
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+nodeRed:
+  # Required: base URL of your existing Node-RED instance (for example http://node-red.default.svc.cluster.local:1880).
+  url: ""
+  auth:
+    # none | password | token
+    mode: "none"
+    # Existing Secret containing credentials (keys configured below). Takes precedence over inline values.
+    existingSecret: ""
+    username: ""
+    password: ""
+    usernameKey: "NODERED_USERNAME"
+    passwordKey: "NODERED_PASSWORD"
+    token: ""
+    tokenKey: "NODERED_TOKEN"
+
+mcpAuth:
+  # token | clientsFile
+  mode: "token"
+  # Existing Secret containing MCP_TOKEN (in token mode) or clients.json (in clientsFile mode).
+  existingSecret: ""
+  token: ""
+  tokenKey: "MCP_TOKEN"
+  # read | stage | deploy | admin
+  tokenTier: "read"
+  # Inline JSON array of { "token", "client", "tier" } objects for chart-managed clientsFile mode.
+  clientsJson: ""
+  clientsKey: "clients.json"
+
+# Comma-separated Node-RED tab ids or labels that must never change, or "none".
+# Empty/unset fails closed: deploys, rollbacks and trigger_inject are refused until configured.
+protectedFlows: ""
+
+autoRollback:
+  # off | propose | auto
+  mode: "propose"
+  threshold: 1
+
+loki:
+  url: ""
+  app: "node-red"
+  namespace: ""
+  existingSecret: ""
+  tokenKey: "LOKI_TOKEN"
+
+# Additional environment variables passed to the container.
+extraEnv: []
+
+persistence:
+  enabled: true
+  storageClass: ""
+  accessModes:
+    - ReadWriteOnce
+  size: 1Gi
+  existingClaim: ""
+  annotations: {}
+
+service:
+  type: ClusterIP
+  port: 3000
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts: []
+  #  - host: mcp.example.com
+  #    paths:
+  #      - path: /
+  #        pathType: Prefix
+  tls: []
+  #  - secretName: mcp-tls
+  #    hosts:
+  #      - mcp.example.com
+
+networkPolicy:
+  enabled: false
+  # Standard Kubernetes NetworkPolicyPeer entries allowed to reach the MCP service port.
+  ingressFrom: []
+  # Optional egress rules; when empty, egress is not restricted.
+  egress: []
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}
