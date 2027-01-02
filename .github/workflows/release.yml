@@ -259,7 +259,9 @@ jobs:
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
+          # npm 11 refuses a prerelease without an explicit tag.
+          DIST_TAG: ${{ contains(github.ref_name, '-') && 'next' || 'latest' }}
+        run: npm publish --provenance --access public --tag "$DIST_TAG"
 
   github-release:
     needs: [verify, image, chart, npm]

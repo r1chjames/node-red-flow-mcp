@@ -44,7 +44,7 @@ describe("npm package manifest and CLI entrypoint", () => {
       publishConfig?: { access?: string };
     };
     expect(pkg.private).not.toBe(true);
-    expect(pkg.bin).toEqual({ "node-red-flow-mcp": "./dist/cli.js" });
+    expect(pkg.bin).toEqual({ "node-red-flow-mcp": "dist/cli.js" });
     expect(pkg.files).toEqual(["dist", "LICENSE", "README.md"]);
     expect(pkg.publishConfig?.access).toBe("public");
   });
