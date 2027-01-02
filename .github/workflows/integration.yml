@@ -61,6 +61,8 @@ jobs:
           echo "NODE_RED_DATA_DIR=$data" >> "$GITHUB_ENV"
           chmod -R a+rwX "$data"
           docker run --detach --name node-red-integration \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/data \
             --publish 1880:1880 \
             --env NODE_RED_TOKEN="$token" \
             --volume "$data:/data" \
