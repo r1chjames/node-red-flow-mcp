@@ -19,6 +19,10 @@ permissions:
   contents: read
   packages: write
 
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   IMAGE: ghcr.io/${{ github.repository }}
   PLATFORMS: linux/amd64,linux/arm64
@@ -26,6 +30,7 @@ env:
 jobs:
   image:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # Plain git clone instead of actions/checkout: this repo uses the sha256 object
       # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
@@ -67,31 +72,41 @@ jobs:
 
           smoke_run() {
             local platform="$1" tag="$2" name="$3" vol_arg="${4:-}"
+            echo "=== smoke: $name ==="
             current_name="$name"
-            docker run --rm --detach --platform "$platform" --name "$name" \
+            docker run --detach --platform "$platform" --name "$name" \
               --env MCP_CLIENTS_FILE=/smoke-clients.json \
               --volume "$clients:/smoke-clients.json:ro" \
               ${vol_arg} \
               -p 3000:3000 "$tag"
+            ready=0
             for _ in $(seq 1 30); do
-              curl -fsS -o /dev/null http://127.0.0.1:3000/healthz && break
+              if curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:3000/healthz; then
+                ready=1
+                break
+              fi
               sleep 1
             done
-            curl -fsS http://127.0.0.1:3000/healthz
+            if [ "$ready" != "1" ]; then
+              echo "::error::Container $name did not become healthy"
+              docker logs "$name" || true
+              return 1
+            fi
+            curl -fsS --max-time 10 http://127.0.0.1:3000/healthz
+            echo
             # Unauthenticated POST returns 401 and writes an audit record to /data/audit.jsonl.
-            status="$(curl -sS -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/mcp)"
+            status="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/mcp)"
             test "$status" = "401"
             # Authenticated initialize confirms /mcp serves Streamable HTTP.
-            init_resp="$(curl -fsS -X POST http://127.0.0.1:3000/mcp \
+            init_resp="$(curl -fsS --max-time 10 -X POST http://127.0.0.1:3000/mcp \
               -H 'Content-Type: application/json' \
               -H 'Accept: application/json, text/event-stream' \
               -H 'Authorization: Bearer smoke-token' \
               -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0.0"}}}')"
             printf '%s' "$init_resp" | grep -q '"serverInfo"'
             # Prove /data is writable by uid 10001 for both audit logs and git snapshots.
-            docker exec "$name" sh -c 'test -s /data/audit.jsonl && git init -q /data/snapshots && test -d /data/snapshots/.git'
-            docker stop "$name" >/dev/null
-            docker rm -f "$name" >/dev/null 2>&1 || true
+            timeout 30 docker exec "$name" sh -c 'test -s /data/audit.jsonl && git init -q /data/snapshots && test -d /data/snapshots/.git'
+            docker rm -f "$name" >/dev/null
             current_name=""
           }
 
