@@ -10,7 +10,7 @@ import type { ServerContext, TieredToolDefinition, ToolRegistrar } from "../src/
 import { ToolRegistry } from "../src/tiers.js";
 import { registerTraceTools } from "../src/tools/trace.js";
 
-// Runs only in integration.yml against the real Node-RED 5.0.10 container; skips locally without Docker.
+// Runs only in integration.yml against the real Node-RED instance; skips locally without Docker.
 const TOKEN = process.env.NODE_RED_TOKEN;
 const BASE_URL = (process.env.NODE_RED_URL ?? "http://127.0.0.1:1880").replace(/\/+$/, "");
 const integration = TOKEN ? describe : describe.skip;

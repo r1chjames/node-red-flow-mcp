@@ -64,7 +64,7 @@ function nextCommsBatch(ws: WebSocket, timeoutMs = 5000): Promise<CommsMessage[]
   });
 }
 
-describe("real Node-RED 5.0.10 container", () => {
+describe("real Node-RED instance", () => {
   it("serves the seeded flows with a non-empty rev", async () => {
     const { rev, flows } = await client.getFlows();
     expect(rev).toMatch(/^[a-f0-9]{64}$/);
