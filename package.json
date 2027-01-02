@@ -1,6 +1,6 @@
 {
   "name": "node-red-flow-mcp",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "description": "MCP server for LLM-driven Node-RED flow authoring and administration.",
   "license": "Apache-2.0",

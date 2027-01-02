@@ -2,8 +2,8 @@ apiVersion: v2
 name: node-red-flow-mcp
 description: Standalone MCP server for safe LLM-driven Node-RED flow authoring and administration.
 type: application
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.2.0
+appVersion: "0.2.0"
 home: https://github.com/r1chjames/node-red-flow-mcp
 sources:
   - https://github.com/r1chjames/node-red-flow-mcp
