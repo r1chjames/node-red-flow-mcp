@@ -255,10 +255,10 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run build
-      # npm tries OIDC first and falls back to NPM_TOKEN when no trusted publisher matches.
+      # Authenticates through npm Trusted Publishing (OIDC), which is tied to this workflow's
+      # filename; there is no npm token.
       - name: Publish to npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           # npm 11 refuses a prerelease without an explicit tag.
           DIST_TAG: ${{ contains(github.ref_name, '-') && 'next' || 'latest' }}
         run: npm publish --provenance --access public --tag "$DIST_TAG"
