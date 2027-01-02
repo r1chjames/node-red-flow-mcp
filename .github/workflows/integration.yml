@@ -1,7 +1,7 @@
 name: Integration
 
-# Real Node-RED 5.0.10 container suite (#14). Nightly, on demand, and on every PR
-# (the single container job is cheap enough).
+# Real Node-RED container suite (#14, #128) across Node-RED 4 and 5.
+# Runs on every PR, nightly, and on demand.
 on:
   pull_request:
   schedule:
@@ -13,7 +13,16 @@ permissions:
 
 jobs:
   integration:
+    name: integration (Node-RED ${{ matrix.node_red.label }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node_red:
+          - label: "4"
+            image: nodered/node-red:4.1-debian
+          - label: "5"
+            image: nodered/node-red:5-debian
     steps:
       # Plain git clone instead of actions/checkout: this repo uses the sha256 object
       # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
@@ -39,7 +48,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
-      - name: Start Node-RED 5.0.10
+      - name: Start Node-RED ${{ matrix.node_red.label }}
         run: |
           set -eu
           token="$(openssl rand -hex 16)"
@@ -52,10 +61,12 @@ jobs:
           echo "NODE_RED_DATA_DIR=$data" >> "$GITHUB_ENV"
           chmod -R a+rwX "$data"
           docker run --detach --name node-red-integration \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/data \
             --publish 1880:1880 \
             --env NODE_RED_TOKEN="$token" \
             --volume "$data:/data" \
-            nodered/node-red:5.0.10-debian
+            "${{ matrix.node_red.image }}"
           for _ in $(seq 1 60); do
             if curl -fsS -H "Authorization: Bearer $token" \
               -H "Node-RED-API-Version: v2" http://127.0.0.1:1880/flows >/dev/null; then

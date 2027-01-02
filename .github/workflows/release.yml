@@ -1,0 +1,287 @@
+name: Release
+
+# Unified v* tag release pipeline: verifies version alignment and tests, then
+# publishes the multi-arch container image, OCI Helm chart, npm package, and
+# GitHub Release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      # Plain git clone instead of actions/checkout: this repo uses the sha256 object
+      # format, and `git clone` detects it (checkout v4 assumes sha1 and fails).
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Check tag and manifest versions agree
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::Tag '$TAG' is not valid semver (expected vX.Y.Z or vX.Y.Z-prerelease)"
+            exit 1
+          fi
+          version="${TAG#v}"
+          pkg_ver="$(node -p 'JSON.parse(require("fs").readFileSync("package.json","utf8")).version')"
+          plugin_ver="$(node -p 'JSON.parse(require("fs").readFileSync("plugin/package.json","utf8")).version')"
+          chart_ver="$(awk '/^version:/{print $2}' charts/node-red-flow-mcp/Chart.yaml | tr -d '"')"
+          app_ver="$(awk '/^appVersion:/{print $2}' charts/node-red-flow-mcp/Chart.yaml | tr -d '"')"
+          echo "tag=$version package=$pkg_ver plugin=$plugin_ver chart=$chart_ver appVersion=$app_ver"
+          for pair in "package.json:$pkg_ver" "plugin/package.json:$plugin_ver" "Chart.yaml version:$chart_ver" "Chart.yaml appVersion:$app_ver"; do
+            name="${pair%%:*}"
+            val="${pair#*:}"
+            if [ "$val" != "$version" ]; then
+              echo "::error::Version mismatch: $name is $val, expected $version"
+              exit 1
+            fi
+          done
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm test
+      - run: npm run build
+      - name: Verify npm tarball contents
+        run: |
+          set -eu
+          npm pack --dry-run --json | node -e '
+            const [info] = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const bad = info.files
+              .map((f) => f.path)
+              .filter((p) => p !== "package.json" && p !== "LICENSE" && p !== "README.md" && !p.startsWith("dist/"));
+            if (bad.length > 0) {
+              console.error("Unexpected files in npm tarball:", bad);
+              process.exit(1);
+            }
+            console.log(`Tarball OK: ${info.files.length} files`);
+          '
+      - name: Lint Helm chart
+        run: |
+          helm lint charts/node-red-flow-mcp \
+            --set nodeRed.url=http://node-red.default.svc.cluster.local:1880 \
+            --set mcpAuth.token=ci-smoke-token
+
+  image:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - name: Build and smoke-test each architecture
+        run: |
+          set -eu
+          clients="$(mktemp)"
+          printf '[{"client":"smoke","tier":"read","token":"smoke-token"}]\n' > "$clients"
+          chmod 644 "$clients"
+          current_name=""
+          current_vol=""
+          cleanup() {
+            if [ -n "$current_name" ]; then docker rm -f "$current_name" >/dev/null 2>&1 || true; fi
+            if [ -n "$current_vol" ]; then docker volume rm -f "$current_vol" >/dev/null 2>&1 || true; fi
+            rm -f "$clients"
+          }
+          trap cleanup EXIT
+
+          smoke_run() {
+            local platform="$1" tag="$2" name="$3" vol_arg="${4:-}"
+            echo "=== smoke: $name ==="
+            current_name="$name"
+            docker run --detach --platform "$platform" --name "$name" \
+              --env MCP_CLIENTS_FILE=/smoke-clients.json \
+              --volume "$clients:/smoke-clients.json:ro" \
+              ${vol_arg} \
+              -p 3000:3000 "$tag"
+            ready=0
+            for _ in $(seq 1 30); do
+              if curl -fsS --max-time 10 -o /dev/null http://127.0.0.1:3000/healthz; then
+                ready=1
+                break
+              fi
+              sleep 1
+            done
+            if [ "$ready" != "1" ]; then
+              echo "::error::Container $name did not become healthy"
+              docker logs "$name" || true
+              return 1
+            fi
+            curl -fsS --max-time 10 http://127.0.0.1:3000/healthz
+            echo
+            status="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:3000/mcp)"
+            test "$status" = "401"
+            init_resp="$(curl -fsS --max-time 10 -X POST http://127.0.0.1:3000/mcp \
+              -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              -H 'Authorization: Bearer smoke-token' \
+              -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"1.0.0"}}}')"
+            printf '%s' "$init_resp" | grep -q '"serverInfo"'
+            timeout 30 docker exec "$name" sh -c 'test -s /data/audit.jsonl && git init -q /data/snapshots && test -d /data/snapshots/.git'
+            docker rm -f "$name" >/dev/null
+            current_name=""
+          }
+
+          for platform in ${PLATFORMS//,/ }; do
+            arch="${platform#linux/}"
+            tag="node-red-flow-mcp:smoke-$arch"
+            docker buildx build --platform "$platform" --load -t "$tag" \
+              --cache-from type=gha --cache-to type=gha,mode=max .
+            docker run --rm --platform "$platform" --entrypoint git "$tag" --version
+            smoke_run "$platform" "$tag" "smoke-$arch-default"
+            current_vol="smoke-data-$arch"
+            docker volume create "$current_vol" >/dev/null
+            smoke_run "$platform" "$tag" "smoke-$arch-volume" "--volume $current_vol:/data"
+            docker volume rm "$current_vol" >/dev/null
+            current_vol=""
+          done
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=sha,prefix=sha-
+            type=semver,pattern=v{{version}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') && !contains(github.ref, '-') }}
+      - name: Build multi-arch and push
+        id: push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.PLATFORMS }}
+          push: true
+          provenance: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+
+  chart:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Package and push OCI chart
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          set -eu
+          helm package charts/node-red-flow-mcp --destination /tmp/chart
+          printf '%s' "$GITHUB_TOKEN" | helm registry login ghcr.io \
+            --username "${GITHUB_ACTOR}" --password-stdin
+          helm push /tmp/chart/node-red-flow-mcp-*.tgz "oci://ghcr.io/${OWNER}/charts"
+
+  npm:
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public
+
+  github-release:
+    needs: [verify, image, chart, npm]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REF: ${{ github.ref_name }}
+        run: |
+          set -eu
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          DIGEST: ${{ needs.image.outputs.digest }}
+          OWNER: ${{ github.repository_owner }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -eu
+          notes="$(printf '## Install\n\n- **npx (stdio):** `npx node-red-flow-mcp@%s`\n- **Docker image:** `%s:%s` (`%s@%s`)\n- **Helm chart:** `oci://ghcr.io/%s/charts/node-red-flow-mcp` (version `%s`)\n' \
+            "$VERSION" "$IMAGE" "$VERSION" "$IMAGE" "$DIGEST" "$OWNER" "$VERSION")"
+          gh release create "$TAG" --generate-notes --notes "$notes"

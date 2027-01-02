@@ -1,7 +1,7 @@
 name: Image
 
 # main publishes ghcr.io/r1chjames/node-red-flow-mcp:sha-<short> and :edge.
-# A v* tag also publishes :vX.Y.Z, :X.Y.Z, :X.Y and (for non-prereleases) :latest.
+# v* tags are published by .github/workflows/release.yml.
 # Pull requests touching the image or workflow run the multi-arch smoke test without pushing.
 on:
   pull_request:
@@ -13,7 +13,6 @@ on:
       - package-lock.json
   push:
     branches: [main]
-    tags: ["v*"]
 
 permissions:
   contents: read
