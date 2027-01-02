@@ -20,7 +20,7 @@ jobs:
       matrix:
         node_red:
           - label: "4"
-            image: nodered/node-red:4-debian
+            image: nodered/node-red:4.1-debian
           - label: "5"
             image: nodered/node-red:5-debian
     steps:
