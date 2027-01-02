@@ -21,7 +21,7 @@
     "llm"
   ],
   "bin": {
-    "node-red-flow-mcp": "./dist/cli.js"
+    "node-red-flow-mcp": "dist/cli.js"
   },
   "files": [
     "dist",
