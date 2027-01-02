@@ -1,225 +1,150 @@
-# Deploying node-red-flow-mcp
+# Deploying node-red-flow-mcp on Kubernetes (Helm)
 
-The sidecar runs next to `nodered/node-red:5.0.10-debian` in the `smart-home` namespace.
-It listens on `:3000` (`/mcp` and `/healthz`), reaches Node-RED over the pod loopback at
-`http://127.0.0.1:1880`, and holds the Node-RED admin token. MCP clients never get that
-token; they authenticate to the sidecar with per-client bearer tokens mapped to tiers.
+The standalone Helm chart in [`charts/node-red-flow-mcp/`](../charts/node-red-flow-mcp)
+deploys `node-red-flow-mcp` and connects it to an existing Node-RED instance via
+`nodeRed.url`. It does not install Node-RED itself.
 
-Reference material:
+## Prerequisites
 
-- [`deploy/`](../deploy) — standalone Helm chart used for `helm lint` / `helm template`
-  snapshot tests in this repository.
-- `charts/node-red/` in `gitlab.com/r1chjames/kubernetes-helm-charts` — production
-  ArgoCD-managed chart (the cross-repo MR for #15 adds the same sidecar, secrets,
-  ClusterIP service, NetworkPolicy and `settings.js` posture).
-- [`SPEC.md`](../SPEC.md) — safety invariants and error codes.
+- Kubernetes 1.24+ and Helm 3.12+
+- A reachable Node-RED instance (4.x or 5.x)
+- A default `StorageClass` (or an existing PVC) for `/data`, which holds the audit log,
+  staged drafts, deploy state and flow snapshot git repository
 
-## What the chart creates
+## Quick install
 
-| Object                            | Purpose                                                                                                                          |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `Deployment/node-red`             | Node-RED container + `node-red-mcp` sidecar. Sidecar requests `50m`/`64Mi`, limits `100m`/`128Mi`.                               |
-| `ConfigMap/node-red-mcp-settings` | `settings.js` wrapper: keeps `adminAuth` enabled for humans and adds `tokens()` service user `mcp`.                              |
-| `Service/node-red-mcp`            | ClusterIP, port `mcp: 3000`; never added to a Traefik IngressRoute.                                                              |
-| `NetworkPolicy/node-red-mcp`      | Port `3000` reachable only from `personal` and the Tailscale proxy; human editor traffic on `1880` stays routed through Traefik. |
-| Secret `node-red-mcp`             | Node-RED admin token; consumed **only** by the sidecar container.                                                                |
-| Secret `node-red-mcp-clients`     | `clients.json`; mounted read-only **only** into the sidecar container.                                                           |
-
-Sidecar environment (matches `src/` exactly):
-
-| Variable                   | Value in the chart                                                                                                                                                                                                                                                                                                                                                |
-| -------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `MCP_TRANSPORT`            | `http`                                                                                                                                                                                                                                                                                                                                                            |
-| `PORT`                     | `3000`                                                                                                                                                                                                                                                                                                                                                            |
-| `NODERED_URL`              | `http://127.0.0.1:1880`                                                                                                                                                                                                                                                                                                                                           |
-| `NODERED_TOKEN`            | `secretKeyRef` `node-red-mcp` / `NODERED_TOKEN`                                                                                                                                                                                                                                                                                                                   |
-| `MCP_CLIENTS_FILE`         | `/etc/node-red-mcp-clients/clients.json`                                                                                                                                                                                                                                                                                                                          |
-| `AUDIT_LOG_PATH`           | `/tmp/audit.jsonl` (pod-local; mount a writable volume if it must survive restarts)                                                                                                                                                                                                                                                                               |
-| `NODE_RED_PROTECTED_FLOWS` | unset by default; when unset/empty it fails closed: `draft_deploy`, `rollback` and `trigger_inject` refuse every touched tab with `ERR_PROTECTED_FLOW`; set `sidecar.env.NODE_RED_PROTECTED_FLOWS` to comma-separated protected tab/subflow **ids, labels or names**, or `none` to explicitly opt out when the deployment truly has no protected tabs (issue #31) |
-
-## 1. Create the secrets (placeholders only)
-
-Never commit a real token, password, or `clients.json`. The chart values contain
-placeholders only. Create secrets out of band, or for the GitLab chart repo seal them as
-a `SealedSecret` following that repo's `SECRETS.md` (`kubectl create secret --dry-run=client -o yaml | kubeseal --cert ...`).
-
-`node-red-mcp` holds one key, `NODERED_TOKEN`, a random token used by the sidecar:
+From the published OCI chart:
 
 ```sh
-# generate a high-entropy token with your secret manager / openssl; do not paste it into git
-kubectl -n smart-home create secret generic node-red-mcp \
-  --from-literal=NODERED_TOKEN='<REPLACE_WITH_RANDOM_ADMIN_TOKEN>'
+helm install node-red-mcp oci://ghcr.io/r1chjames/charts/node-red-flow-mcp \
+  --namespace node-red-mcp --create-namespace \
+  --set nodeRed.url=http://node-red.default.svc.cluster.local:1880 \
+  --set mcpAuth.token="$(openssl rand -hex 24)" \
+  --set mcpAuth.tokenTier=read
 ```
 
-`node-red-mcp-clients` holds the JSON file of per-client bearer tokens and tiers:
+Or from a local checkout:
 
 ```sh
-kubectl -n smart-home create secret generic node-red-mcp-clients \
-  --from-file=clients.json=./clients.json
+helm install node-red-mcp ./charts/node-red-flow-mcp \
+  --namespace node-red-mcp --create-namespace \
+  -f my-values.yaml
 ```
 
-`clients.json` format (tokens must be unique and non-empty; tiers are `read`, `stage`,
-`deploy`, `admin`):
+All Kubernetes resource names, selectors and Secrets are release-scoped, so multiple
+releases can share a cluster without colliding.
+
+## Connecting to Node-RED
+
+Configure `nodeRed.url` (required, `http://` or `https://`) and choose an authentication
+mode under `nodeRed.auth.mode`:
+
+| Mode       | When to use                                        | Values / Secret keys                   |
+| ---------- | -------------------------------------------------- | -------------------------------------- |
+| `none`     | Node-RED has no `adminAuth`                        | None                                   |
+| `password` | Node-RED uses standard `adminAuth` login           | `NODERED_USERNAME`, `NODERED_PASSWORD` |
+| `token`    | Node-RED defines a custom `tokens()` in `settings` | `NODERED_TOKEN`                        |
+
+For production, prefer `nodeRed.auth.existingSecret` so credentials stay out of Helm
+values:
+
+```sh
+kubectl -n node-red-mcp create secret generic nodered-auth \
+  --from-literal=NODERED_USERNAME=admin \
+  --from-literal=NODERED_PASSWORD='<your-password>'
+```
+
+```yaml
+nodeRed:
+  url: http://node-red.default.svc.cluster.local:1880
+  auth:
+    mode: password
+    existingSecret: nodered-auth
+```
+
+## MCP client authentication
+
+Choose one mode under `mcpAuth.mode`:
+
+- **`token`** (default): one bearer token mapped to `mcpAuth.tokenTier` (`read`, `stage`,
+  `deploy` or `admin`). Provide `mcpAuth.existingSecret` (key `MCP_TOKEN`) or inline
+  `mcpAuth.token`.
+- **`clientsFile`**: multiple clients with different tiers via `clients.json`. Provide
+  `mcpAuth.existingSecret` (key `clients.json`) or inline `mcpAuth.clientsJson`.
+
+Example `clients.json`:
 
 ```json
 [
-  { "token": "<REPLACE_WITH_READ_TOKEN>", "client": "explorer", "tier": "read" },
-  { "token": "<REPLACE_WITH_STAGE_TOKEN>", "client": "author", "tier": "stage" }
+  { "token": "<read-token>", "client": "explorer", "tier": "read" },
+  { "token": "<stage-token>", "client": "author", "tier": "stage" }
 ]
 ```
 
-`settings.js` validates the static service user `mcp` against the **SHA-256 digest** of
-`NODERED_TOKEN`, not the token itself: the raw token is only mounted into the sidecar,
-while the digest lives in chart values. Compute it without writing the token to shell
-history or logs, then replace `nodeRed.adminAuth.mcpTokenSha256` (reference chart) /
-`node-red.mcpSidecar.settings.mcpTokenSha256` (production chart) before syncing.
-Changing the digest changes the pod `checksum/mcp-settings` annotation and rolls the
-pod automatically:
-
 ```sh
-printf '%s' "$NODERED_TOKEN" | sha256sum
+kubectl -n node-red-mcp create secret generic mcp-clients \
+  --from-file=clients.json=./clients.json
 ```
 
-Human editor login stays in `settings.js` `adminAuth.users`. Copy only the existing
-bcrypt password hashes from the cluster's `/data/settings.js` (never plaintext
-passwords); the production wrapper loads `/data/settings.js` from the PVC so existing
-users and settings keep working.
-
-## 2. Install / sync
-
-- Production: merge the `kubernetes-helm-charts` MR; ArgoCD applies `HEAD` to
-  `smart-home`. Check the Application:
-  `kubectl -n infra get application node-red`.
-- Reference chart locally:
-
-```sh
-helm lint deploy
-helm template node-red-mcp deploy --namespace smart-home >/tmp/node-red-mcp.yaml
+```yaml
+mcpAuth:
+  mode: clientsFile
+  existingSecret: mcp-clients
 ```
 
-## 3. Verify the sidecar
+## Protected flows and auto-rollback
 
-`/healthz` does not require a token:
+- `protectedFlows` is empty by default, which **fails closed**: every flow is protected,
+  and `draft_deploy`, `rollback` and `trigger_inject` refuse with `ERR_PROTECTED_FLOW`.
+  Set `protectedFlows` to a comma-separated list of tab ids or labels that must never
+  change, or `"none"` to opt out explicitly when there are no protected flows.
+- `autoRollback.mode` defaults to `propose` (`off` | `propose` | `auto`), with
+  `autoRollback.threshold: 1`. In `auto` mode, a failed health check restores the entire
+  pre-deploy snapshot, which also reverts unrelated nodes sharing a touched tab. Prefer
+  `propose` for flows that control physical hardware.
+
+## Persistence and security
+
+- The container runs as non-root uid/gid `10001` with `readOnlyRootFilesystem: true` and
+  all Linux capabilities dropped.
+- `/data` is backed by a `PersistentVolumeClaim` (default `1Gi`, `ReadWriteOnce`,
+  `Recreate` deployment strategy) with `fsGroup: 10001` and `fsGroupChangePolicy:
+OnRootMismatch`; `/tmp` is mounted as an `emptyDir`.
+- Set `persistence.existingClaim` to reuse a PVC, or `persistence.enabled: false` only
+  for ephemeral testing.
+
+## Optional Ingress and NetworkPolicy
+
+- **Ingress:** disabled by default. Set `ingress.enabled: true` and populate
+  `ingress.hosts` (and optional `ingress.className` / `ingress.tls`).
+- **NetworkPolicy:** disabled by default. Set `networkPolicy.enabled: true` and pass
+  standard Kubernetes `NetworkPolicyPeer` entries in `networkPolicy.ingressFrom` (and
+  optional `networkPolicy.egress`).
+
+## Verification
+
+Run the built-in Helm connection test:
 
 ```sh
-kubectl -n smart-home port-forward svc/node-red-mcp 3000:3000
+helm test node-red-mcp -n node-red-mcp --logs
+```
+
+Or check `/healthz` and `/mcp` via port-forward:
+
+```sh
+kubectl -n node-red-mcp port-forward svc/node-red-mcp-node-red-flow-mcp 3000:3000
 curl -fsS http://127.0.0.1:3000/healthz
+curl -fsS -X POST http://127.0.0.1:3000/mcp \
+  -H 'Content-Type: application/json' \
+  -H 'Accept: application/json, text/event-stream' \
+  -H 'Authorization: Bearer <client-token>' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"check","version":"1.0.0"}}}'
 ```
 
-Verify `initialize` from inside the cluster (`personal` namespace, which the
-NetworkPolicy allows). Replace only the placeholder with a `read`-tier client token from
-`node-red-mcp-clients`:
+## Rotating tokens and rolling back
 
-```sh
-kubectl -n personal run mcp-init-check --rm -i --restart=Never \
-  --image=curlimages/curl:8.12.1 --command -- \
-  curl -fsS \
-    -H 'Content-Type: application/json' \
-    -H 'Accept: application/json, text/event-stream' \
-    -H 'Authorization: Bearer <READ_TIER_CLIENT_TOKEN>' \
-    -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"in-cluster-check","version":"1.0.0"}}}' \
-    http://node-red-mcp.smart-home.svc.cluster.local:3000/mcp
-```
-
-Expect a JSON-RPC result with `serverInfo.name` and `protocolVersion`, not a 401.
-Then confirm the browser editor still loads through Traefik with the existing human
-`adminAuth` login. For the secret wiring, inspect the Deployment/Pod, not the Secret
-object itself (`get secret` only shows keys, not consumers):
-
-```sh
-kubectl -n smart-home get deploy node-red -o yaml
-kubectl -n smart-home describe pod -l app.kubernetes.io/name=node-red
-```
-
-Confirm `secretKeyRef` `node-red-mcp`/`NODERED_TOKEN` and the `node-red-mcp-clients`
-volume are wired into `node-red-mcp` only, not the `node-red` container or any other
-container in the pod.
-
-The dev pod has no `kubectl` or kubeconfig, so ArgoCD sync and in-cluster curl are run
-from a machine with cluster access.
-
-## 4. Client tokens and tiers
-
-Each row in `clients.json` is a bearer token accepted only on `/mcp`:
-
-| Tier     | Allowed tools                                                                            |
-| -------- | ---------------------------------------------------------------------------------------- |
-| `read`   | inspect flows/config, palette schemas, `/comms` debug, Loki logs                         |
-| `stage`  | TTL drafts and `trigger_inject` (no deploy)                                              |
-| `deploy` | `draft_deploy`, `await_deploy`, `rollback` — v1 deploy gate is the `deploy` bearer token |
-| `admin`  | admin-tier tools                                                                         |
-
-Tokenless stdio defaults to `read`. A forbidden call returns
-`ERR_TIER_FORBIDDEN`. To rotate a client token, update `clients.json`, recreate
-`node-red-mcp-clients`, and roll the pod: bump
-`node-red.mcpSidecar.rollout.clientsChecksum` (changes the pod
-`checksum/mcp-clients` annotation) or run
-`kubectl -n smart-home rollout restart deploy/node-red` (the Secret mount is a
-`subPath`, so a Secret update alone does not restart the pod). No Node-RED admin token
-change is needed. Rotating the admin token also requires updating the digest value
-above so both the digest and the rollout change together.
-
-## 5. Tailscale access
-
-The NetworkPolicy permits port `3000` from:
-
-- pods in the `personal` namespace (`kubernetes.io/metadata.name: personal`), and
-- the Tailscale subnet-router/proxy pod in `infra` with labels
-  `app.kubernetes.io/name=tailscale-subnet-router` and `app.kubernetes.io/instance=tailscale`.
-  Adjust `networkPolicy` (reference chart) / `node-red.mcpSidecar.networkPolicy`
-  (production chart) values if the Tailscale proxy labels change.
-
-Existing in-cluster callers of Node-RED port 1880 keep working: the policy allows
-1880 from `personal` (Hermes) and `monitoring` (the Prometheus blackbox probe), plus
-the existing Traefik routes for humans/code-server. MCP port 3000 is never opened to
-those namespaces unless listed in `clientNamespaces`.
-
-The subnet router advertises `10.42.0.0/16` and `10.43.0.0/16`, so a tailnet client can
-reach `http://<node-red-mcp ClusterIP>:3000/mcp` (or the service DNS if it has cluster
-DNS). MCP is never exposed through the public Traefik IngressRoute.
-
-## 6. Rollback and notes
-
-- Roll back the chart change in Git and let ArgoCD sync (or revert the MR); for a local
-  release, `helm rollback <release>` / `kubectl -n smart-home rollout undo deploy/node-red`.
-- Removing the sidecar container and NetworkPolicy restores the previous Node-RED pod
-  without touching `/data` flows or credentials. Delete the two Secrets only if they are
-  no longer needed.
-- `settings.js` `adminAuth` remains enabled for humans; `tokens()` only adds the
-  `mcp` service user. If the wrapper's `mcpTokenSha256` is still a placeholder,
-  `tokens()` denies the service token and sidecar tool calls return an auth error; browser
-  login is unaffected, and the checksum annotation only rolls the pod when the digest
-  value changes. Set the real digest before syncing the production chart.
-- Audit records go to `/tmp/audit.jsonl` in this chart (pod-local). For durable audit,
-  mount a writable volume owned by uid `10001` at a different path and set
-  `AUDIT_LOG_PATH` accordingly. Never log tokens or raw credential arguments.
-- Protected flows (issue #31): an unset or empty allowlist fails closed for
-  `draft_deploy`, `rollback` and `trigger_inject` on every touched tab; they refuse
-  with `ERR_PROTECTED_FLOW`. Set `NODE_RED_PROTECTED_FLOWS` to a comma-separated list
-  of protected tab/subflow ids, labels or names to protect only matching tabs.
-  `NODE_RED_PROTECTED_FLOWS_FILE` (a JSON array or `{"ids": [], "labels": []}`) wins
-  over the inline env value; malformed or unreadable files fail closed, and an empty
-  parsed file list fails closed too. Explicit opt-out is inline
-  `NODE_RED_PROTECTED_FLOWS=none` with no file configured, which disables protection.
-  Startup logs state fail-closed, allowlist configured, or explicit opt-out. The chart
-  exposes only the inline env; `NODE_RED_PROTECTED_FLOWS_FILE` needs its own ConfigMap
-  volume added to the deployment template.
-- Do not copy credentials from the GitLab chart's `values.yaml` (for example the
-  code-server password) into this repository, docs, issues, or PRs.
-- Auto-rollback policy (issue #32): `AUTO_ROLLBACK` (`off|propose|auto`, default
-  `propose`) and `AUTO_ROLLBACK_THRESHOLD` (integer >= 1, default 1) gate what
-  happens when the post-deploy health watch raises `ERR_POST_DEPLOY_ERRORS` on touched
-  nodes. `off` never rolls back; `propose` keeps the deploy snapshot id and re-offers the
-  one-call `rollback(snapshot_id)` without executing; `auto` executes `rollbackFlows`,
-  which still snapshots the current live flows first (invariant 4) and refuses protected
-  flows unless the note flags "protected". The policy lives in `src/deploy/policy.ts` and
-  is consulted by the deploy executor (`src/deploy/executor.ts`, issue #75) on both
-  `ERR_POST_DEPLOY_ERRORS` paths: runtime verification failure and health-watch error
-  spike. The executed restore result (auto mode) is attached to the raised error's
-  details as `auto_rollback`.
-  **Blast-radius caveat for physical hardware:** the restore is a wholesale `flows`
-  deploy of the pre-deploy snapshot, so it reverts _unrelated_ nodes sharing a touched
-  tab — heating or hot water devices on the same tab as a failing node are reverted too,
-  and the post-restore health watch can miss an error spike that only appears after the
-  revert. For physical hardware prefer `propose` (or a manual, targeted rollback) over
-  `auto`, and verify the touched tab holds no shared hardware before enabling `auto`.
+- **Chart-managed secrets:** changing `mcpAuth` or `nodeRed.auth` values updates the
+  checksum annotation on the Deployment and rolls the pod automatically.
+- **Existing secrets:** update the Kubernetes Secret, then run
+  `kubectl -n node-red-mcp rollout restart deployment/<release>-node-red-flow-mcp`.
+- **Chart rollback:** run `helm rollback <release> <revision> -n node-red-mcp`.

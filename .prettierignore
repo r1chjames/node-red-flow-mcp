@@ -4,5 +4,4 @@ package-lock.json
 *.db
 .env
 coverage/
-deploy/templates/
-test/fixtures/deploy-chart.golden.yaml
+charts/node-red-flow-mcp/templates/

@@ -38,14 +38,70 @@ jobs:
       - uses: azure/setup-helm@v4
         with:
           version: v3.17.3
-      - name: Helm chart lint and snapshot
+      - name: Helm chart lint and template
         run: |
-          helm lint deploy
-          helm template node-red-mcp deploy --namespace smart-home \
-            | diff -u test/fixtures/deploy-chart.golden.yaml -
+          helm lint charts/node-red-flow-mcp \
+            --set nodeRed.url=http://node-red.default.svc.cluster.local:1880 \
+            --set mcpAuth.token=ci-smoke-token
+          helm template ci charts/node-red-flow-mcp \
+            --set nodeRed.url=http://node-red.default.svc.cluster.local:1880 \
+            --set mcpAuth.token=ci-smoke-token >/dev/null
       - run: npm ci
       - run: npm run typecheck
       - run: npm run lint
       # Unit tests only: no Docker, no Node-RED container. The real-container suite
       # lives in integration.yml (#14).
       - run: npm test
+
+  helm-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REF: ${{ github.base_ref || github.ref_name }}
+        run: |
+          set -eu
+          auth="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+            clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $auth" \
+              fetch --depth=1 origin "refs/pull/${PR_NUMBER}/head"
+            git checkout --detach FETCH_HEAD
+          fi
+      - name: Build local image
+        run: docker build -t node-red-flow-mcp:ci .
+      - uses: helm/kind-action@v1
+        with:
+          cluster_name: kind
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.17.3
+      - name: Load image and install chart
+        run: |
+          set -eu
+          kind load docker-image node-red-flow-mcp:ci --name kind
+          helm install mcp ./charts/node-red-flow-mcp \
+            --wait --timeout 180s \
+            --set image.repository=node-red-flow-mcp \
+            --set image.tag=ci \
+            --set image.pullPolicy=Never \
+            --set nodeRed.url=http://node-red.default.svc.cluster.local:1880 \
+            --set mcpAuth.token=ci-smoke-token \
+            --set persistence.enabled=true
+      - name: Test chart and data volume
+        run: |
+          set -eu
+          helm test mcp --logs
+          kubectl exec deploy/mcp-node-red-flow-mcp -- sh -c \
+            'test -w /data && git init -q /data/snapshots && test -d /data/snapshots/.git'
+      - name: Diagnostics on failure
+        if: failure()
+        run: |
+          kubectl get all,pvc || true
+          kubectl describe pod -l app.kubernetes.io/instance=mcp || true
+          kubectl logs -l app.kubernetes.io/instance=mcp --all-containers=true || true

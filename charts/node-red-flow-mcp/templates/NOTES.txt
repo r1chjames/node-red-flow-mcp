@@ -1,0 +1,19 @@
+node-red-flow-mcp has been deployed.
+
+Connected Node-RED URL: {{ .Values.nodeRed.url }}
+Service endpoint:       http://{{ include "node-red-flow-mcp.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/mcp
+Health check:           http://{{ include "node-red-flow-mcp.fullname" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.service.port }}/healthz
+
+{{- if not .Values.protectedFlows }}
+
+WARNING: protectedFlows is empty, so every flow is protected and deploy,
+rollback and trigger_inject calls will be refused with ERR_PROTECTED_FLOW.
+Set protectedFlows to a comma-separated list of protected tab ids/labels, or
+"none" if there are no protected flows.
+{{- end }}
+
+{{- if not .Values.persistence.enabled }}
+
+WARNING: persistence.enabled is false. Audit logs, drafts, deploy state and
+flow snapshots are stored in an emptyDir and will be lost on pod restart.
+{{- end }}
