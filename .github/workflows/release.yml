@@ -249,15 +249,19 @@ jobs:
             clone --depth=1 --branch "$REF" "https://github.com/${GITHUB_REPOSITORY}.git" .
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          # Trusted Publishing (OIDC) needs npm >= 11.5.1; Node 22 bundles npm 10.
+          node-version: 24
           registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
       - run: npm run build
+      # npm tries OIDC first and falls back to NPM_TOKEN when no trusted publisher matches.
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --provenance --access public
+          # npm 11 refuses a prerelease without an explicit tag.
+          DIST_TAG: ${{ contains(github.ref_name, '-') && 'next' || 'latest' }}
+        run: npm publish --provenance --access public --tag "$DIST_TAG"
 
   github-release:
     needs: [verify, image, chart, npm]

@@ -19,7 +19,9 @@ feat/issue-NNN-description  ──PR──▶  main
 - Work on `feat/issue-NNN-description` or `fix/issue-NNN-description`.
 - This repository is **public**. Everything in a commit, issue, pull request or comment is
   visible to anyone: no hostnames, tokens, flow names or device names from a real install.
-- A ruleset on `main` blocks deletion and force-pushes.
+- A ruleset on `main` blocks deletion and force-pushes, and requires a pull request with
+  passing `test`, `helm-install`, `integration (Node-RED 4)` and `integration (Node-RED 5)`
+  checks. Renaming one of those CI jobs means updating the ruleset too.
 - Open PRs targeting **`main`**. Never push directly to `main` — all changes land via
   pull request.
 - Merge your own PR when the gate below is green. No review is required; the
